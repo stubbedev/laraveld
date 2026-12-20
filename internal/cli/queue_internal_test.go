@@ -769,17 +769,12 @@ func TestQueueRunsAFailoverConnectionsGroupsOnEachOfItsConnections(t *testing.T)
 		}
 	}
 
-	if exit := live.stop(); exit != exitOK {
-		t.Fatalf("exit = %d, want %d; stderr: %s", exit, exitOK, live.stderr)
+	for _, conn := range []string{testRedisConfig, "database"} {
+		awaitStderr(t, live, " queue:work "+conn+" --queue="+adHocGroup+" ")
 	}
 
-	for _, conn := range []string{testRedisConfig, "database"} {
-		if want := " queue:work " + conn + " --queue=" + adHocGroup + " "; !strings.Contains(
-			live.stderr.String(),
-			want,
-		) {
-			t.Errorf("stderr %q has no worker started as %q", live.stderr, want)
-		}
+	if exit := live.stop(); exit != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr: %s", exit, exitOK, live.stderr)
 	}
 }
 
