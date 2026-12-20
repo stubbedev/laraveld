@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"net"
 	"os"
@@ -11,19 +12,49 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/laraveld/internal/clock"
+	"github.com/stubbedev/laraveld/internal/clock/clocktest"
 	"github.com/stubbedev/laraveld/internal/procgroup/procstate"
 	"github.com/stubbedev/laraveld/internal/rundir"
 	"github.com/stubbedev/laraveld/internal/serve"
 	"github.com/stubbedev/laraveld/internal/stack"
 	"github.com/stubbedev/laraveld/internal/supervise"
 	"github.com/stubbedev/laraveld/internal/testfs"
+	"github.com/stubbedev/laraveld/internal/testwait"
 	"github.com/stubbedev/laraveld/version"
 )
 
 func (a fakeApp) run(t *testing.T, args ...string) runResult {
 	t.Helper()
 
-	return runWith(t, testHost(t, false, a.environ, new(fakeServer).serve), append([]string{"-C", a.root}, args...)...)
+	return runWith(t, testHost(t, false, a.environ, new(fakeServer).serve), a.argv(args)...)
+}
+
+func (a fakeApp) argv(args []string) []string {
+	return append([]string{"-C", a.root}, args...)
+}
+
+func (a fakeApp) runOn(t *testing.T, clk clock.Clock, args ...string) <-chan runResult {
+	t.Helper()
+
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+	process := testHost(t, false, a.environ, new(fakeServer).serve)
+	process.stdout, process.stderr, process.clock = stdout, stderr, clk
+
+	ctx := t.Context()
+	result := make(chan runResult, 1)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		exit := run(ctx, a.argv(args), process)
+		result <- runResult{exit: exit, stdout: stdout.String(), stderr: stderr.String()}
+	}()
+
+	t.Cleanup(func() { <-done })
+
+	return result
 }
 
 func (a fakeApp) runtimeDir(t *testing.T) string {
@@ -141,22 +172,28 @@ func TestStatusWaitsForTheServerToAcceptConnections(t *testing.T) {
 		)
 	}
 
-	go func() {
-		time.Sleep(300 * time.Millisecond)
+	clk := clocktest.New(time.Unix(0, 0))
+	waited := app.runOn(t, clk, statusName, "--"+waitFlag)
 
-		listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp",
-			net.JoinHostPort(serve.DefaultHost, app.environ[serve.PortVar]))
-		if err != nil {
-			t.Error(err)
+	clk.Next(t, waitEvery)
 
-			return
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp",
+		net.JoinHostPort(serve.DefaultHost, app.environ[serve.PortVar]))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = listener.Close() })
+
+	clk.Advance(waitEvery)
+
+	select {
+	case got := <-waited:
+		if got.exit != exitOK {
+			t.Fatalf("status --wait exit = %d, want %d once the port opens; stderr: %s", got.exit, exitOK, got.stderr)
 		}
-
-		t.Cleanup(func() { _ = listener.Close() })
-	}()
-
-	if got := app.run(t, statusName, "--"+waitFlag); got.exit != exitOK {
-		t.Fatalf("status --wait exit = %d, want %d once the port opens; stderr: %s", got.exit, exitOK, got.stderr)
+	case <-time.After(testwait.Timeout):
+		t.Fatalf("status --wait did not return within %v of the port opening", testwait.Timeout)
 	}
 
 	if exit := live.stop(); exit != exitOK {

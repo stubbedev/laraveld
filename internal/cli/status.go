@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/stubbedev/laraveld/internal/clock"
 	"github.com/stubbedev/laraveld/internal/queue/scaling"
 	"github.com/stubbedev/laraveld/internal/rundir"
 	"github.com/stubbedev/laraveld/version"
@@ -110,7 +111,9 @@ func (f *statusFlags) run(cmd *cobra.Command, env *Env) error {
 
 	read := readStatus
 	if f.wait {
-		read = func(app appRuntime) (rundir.Status, error) { return awaitReady(cmd.Context(), app, f.timeout) }
+		read = func(app appRuntime) (rundir.Status, error) {
+			return awaitReady(cmd.Context(), env.process.clock, app, f.timeout)
+		}
 	}
 
 	status, err := read(app)
@@ -155,7 +158,7 @@ func notRunning(root string) error {
 	}
 }
 
-func awaitReady(ctx context.Context, app appRuntime, timeout time.Duration) (rundir.Status, error) {
+func awaitReady(ctx context.Context, clk clock.Clock, app appRuntime, timeout time.Duration) (rundir.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -164,7 +167,7 @@ func awaitReady(ctx context.Context, app appRuntime, timeout time.Duration) (run
 		readErr error
 	)
 
-	reached := pollUntil(ctx, func(ctx context.Context) bool {
+	reached := pollUntil(ctx, clk, func(ctx context.Context) bool {
 		status, readErr = readStatus(app)
 
 		return readErr != nil || status.Running && ready(ctx, status.Parts())
@@ -183,17 +186,18 @@ func awaitReady(ctx context.Context, app appRuntime, timeout time.Duration) (run
 	return status, nil
 }
 
-// pollUntil checks done every waitEvery until it holds, and reports whether
-// it did before ctx ended.
-func pollUntil(ctx context.Context, done func(context.Context) bool) bool {
-	ticker := time.NewTicker(waitEvery)
-	defer ticker.Stop()
-
+// pollUntil checks done, and again waitEvery on clk after each check that
+// fails, until it holds, and reports whether it did before ctx ended.
+func pollUntil(ctx context.Context, clk clock.Clock, done func(context.Context) bool) bool {
 	for !done(ctx) {
+		fire, stop := clk.Timer(waitEvery)
+
 		select {
 		case <-ctx.Done():
+			stop()
+
 			return false
-		case <-ticker.C:
+		case <-fire:
 		}
 	}
 

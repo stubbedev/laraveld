@@ -180,7 +180,7 @@ func (b browserOpen) run(ctx context.Context, out Output, current func(name stri
 		}
 	}()
 
-	isUp := pollUntil(ctx, func(ctx context.Context) bool {
+	isUp := pollUntil(ctx, b.clock, func(ctx context.Context) bool {
 		part, found := current(b.part.Name)
 
 		return found && partReady(ctx, part)
