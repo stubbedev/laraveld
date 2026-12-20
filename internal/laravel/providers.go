@@ -253,21 +253,35 @@ func manifestProviders(manifest any) []string {
 
 func (p *Project) providerMerges(autoload *composer.Autoload, class string) ([]configMerge, error) {
 	for candidate := range autoload.Candidates(class) {
-		merges, err := loadCached(p.cache, candidate, func(src []byte) ([]configMerge, error) {
+		scan, err := loadCached(p.cache, candidate, func(src []byte) (*providerScan, error) {
 			return p.compileProvider(candidate, src)
 		})
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 
-		return merges, err
+		if err != nil {
+			return nil, err
+		}
+
+		writes, err := p.staticCallWrites(autoload, scan.calls)
+		if err != nil {
+			return nil, err
+		}
+
+		return slices.Concat(scan.merges, writes), nil
 	}
 
 	return nil, nil
 }
 
-func (p *Project) compileProvider(path string, src []byte) ([]configMerge, error) {
-	var merges []configMerge
+type providerScan struct {
+	merges []configMerge
+	calls  []staticCall
+}
+
+func (p *Project) compileProvider(path string, src []byte) (*providerScan, error) {
+	scan := &providerScan{merges: nil, calls: nil}
 
 	err := parsePHP(path, src, func(file *phpfile.File) error {
 		reader := providerReader{project: p, file: file, path: path}
@@ -275,7 +289,8 @@ func (p *Project) compileProvider(path string, src []byte) ([]configMerge, error
 		ast.Walk(file.Tree.Program().Node(), func(node ast.Node) bool {
 			class, isClass := ast.As[ast.ClassDecl](node)
 			if isClass {
-				merges = append(merges, reader.class(class)...)
+				scan.merges = append(scan.merges, reader.class(class)...)
+				scan.calls = append(scan.calls, reader.foreignStaticCalls(class)...)
 			}
 
 			return !isClass
@@ -284,7 +299,7 @@ func (p *Project) compileProvider(path string, src []byte) ([]configMerge, error
 		return nil
 	})
 
-	return merges, err
+	return scan, err
 }
 
 type providerReader struct {
@@ -294,14 +309,10 @@ type providerReader struct {
 }
 
 func (r providerReader) class(class ast.ClassDecl) []configMerge {
-	packageTools := false
+	declared, _ := r.declaredClass(class)
+	packageTools := strings.EqualFold(declared.parent, packageToolsProvider)
 
-	if parent := class.Extends(); !parent.IsNil() {
-		resolved, ok := r.file.Names.Lookup(parent.ID())
-		packageTools = ok && strings.EqualFold(resolved.Name, packageToolsProvider)
-	}
-
-	merges := r.configWrites(class)
+	merges := r.configWrites(class.Node())
 
 	for _, member := range class.Members().All() {
 		method, isMethod := ast.As[ast.Method](member)
@@ -457,12 +468,12 @@ func (pkg packageToolsPackage) configFileNames(args []phpExpr, scope *evalScope)
 	}
 }
 
-func (r providerReader) configWrites(class ast.ClassDecl) []configMerge {
+func (r providerReader) configWrites(within ast.Node) []configMerge {
 	var writes []configMerge
 
 	scope := newScope(r.project.root, nil)
 
-	ast.Walk(class.Node(), func(node ast.Node) bool {
+	ast.Walk(within, func(node ast.Node) bool {
 		for _, key := range r.writtenConfigKeys(node) {
 			if text, isText := r.compiler().expr(key).eval(scope).(string); isText {
 				writes = append(writes, configMerge{key: text, path: "", boot: false, optional: false})

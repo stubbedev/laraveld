@@ -118,4 +118,5 @@ that discovered packages and `bootstrap/providers.php` merge with
 `config/*.php` and model files are parsed with
 [phpkit](https://github.com/stubbedev/phpkit), which reads current PHP syntax.
 A value that depends on code only PHP runs, such as a method call or a key a
-service provider writes, is resolved through PHP instead.
+service provider writes, directly or through a static method it calls such as
+`Horizon::use()`, is resolved through PHP instead.

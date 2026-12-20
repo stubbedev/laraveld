@@ -236,6 +236,53 @@ func TestConfigAProviderWritesIsUnknownBelowTheWrittenKey(t *testing.T) {
 	}
 }
 
+func TestConfigAStaticMethodAProviderCallsWritesIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	tree := laraveltest.InstalledPackages(t, laraveltest.Package{
+		Name: acmePackage,
+		Provider: `class ServiceProvider extends \Illuminate\Support\ServiceProvider
+{
+    public function register(): void
+    {
+        Connections::use(config('acme.use', 'default'));
+    }
+}
+`,
+	})
+	maps.Copy(tree, laraveltest.PackageClass(acmePackage, "Connections", `class Connections extends Base
+{
+    public static function use($connection)
+    {
+        static::configure(config("database.redis.{$connection}"));
+        static::undeclared();
+    }
+}
+`))
+	maps.Copy(tree, laraveltest.PackageClass(acmePackage, "Base", `class Base extends Connections
+{
+    protected static function configure(array $config)
+    {
+        config(['database.redis.acme' => $config]);
+        \Illuminate\Support\Facades\Config::set('acme.prefix', 'acme:');
+        self::configure($config);
+    }
+}
+`))
+	tree[laravel.AppConfigFile("database")] = `<?php return ['redis' => ['default' => ['host' => 'redis']]];`
+	tree[laravel.AppConfigFile("acme")] = `<?php return ['prefix' => 'app:', 'use' => 'default'];`
+
+	proj := laraveltest.Project(t, tree)
+	wantConfig(t, proj, map[string]any{"database.redis.default.host": redisConnection, "acme.use": "default"})
+
+	for _, key := range []string{"database.redis.acme", "acme.prefix"} {
+		got, err := proj.Config(key)
+		if err != nil || !got.Lossy {
+			t.Errorf("%s = %#v lossy=%v err=%v; want lossy, Base::configure writes it", key, got.Value, got.Lossy, err)
+		}
+	}
+}
+
 func TestConfigReadsTheFrameworkAndPackagesFromComposersVendorDir(t *testing.T) {
 	t.Parallel()
 

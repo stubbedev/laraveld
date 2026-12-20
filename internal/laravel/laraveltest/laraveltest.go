@@ -131,6 +131,17 @@ func ProviderClass(pkg string) string {
 	return providerNamespace(pkg) + `\` + providerClass
 }
 
+// PackageClass is the file of the class named class in the namespace of the
+// composer package pkg's service provider, which InstalledPackages autoloads
+// from the package's src directory; body is its PHP source after the
+// namespace line.
+func PackageClass(pkg, class, body string) Files {
+	return Files{
+		path.Join(VendorDir, pkg, providerSourceDir, class+laravel.PHPExt): "<?php\n\nnamespace " +
+			providerNamespace(pkg) + ";\n\n" + body,
+	}
+}
+
 func providerNamespace(pkg string) string {
 	return providerPrefix + strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
@@ -195,8 +206,7 @@ func InstalledPackages(t *testing.T, pkgs ...Package) Files {
 		})
 		fmt.Fprintf(&psr4, "    '%s\\\\' => array($vendorDir . '/%s/%s'),\n",
 			strings.ReplaceAll(providerNamespace(pkg.Name), `\`, `\\`), pkg.Name, providerSourceDir)
-		files[path.Join(VendorDir, pkg.Name, providerSourceDir, providerClass+laravel.PHPExt)] =
-			"<?php\n\nnamespace " + providerNamespace(pkg.Name) + ";\n\n" + pkg.Provider
+		maps.Copy(files, PackageClass(pkg.Name, providerClass, pkg.Provider))
 	}
 
 	psr4.WriteString(");\n")
