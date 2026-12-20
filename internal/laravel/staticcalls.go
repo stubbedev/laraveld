@@ -108,7 +108,7 @@ func (p *Project) compileClassMethods(path string, src []byte) (*classMethods, e
 	}
 
 	err := parsePHP(path, src, func(file *phpfile.File) error {
-		reader := providerReader{project: p, file: file, path: path}
+		reader := p.providerReader(file, path)
 
 		ast.Walk(file.Tree.Program().Node(), func(node ast.Node) bool {
 			class, isClass := ast.As[ast.ClassDecl](node)

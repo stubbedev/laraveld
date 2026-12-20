@@ -93,7 +93,7 @@ func FrameworkConfig(t *testing.T, names ...string) Files {
 // Framework is laravel/framework as a Package: Laravel registers the
 // framework's providers itself, so it has none for discovery.
 func Framework() Package {
-	return Package{Name: laravel.FrameworkPackage, Provider: ""}
+	return Package{Name: laravel.FrameworkPackage, Provider: "", DontDiscover: nil}
 }
 
 // PackageConfig is the named config files (without .php) that the composer
@@ -120,9 +120,11 @@ func PackageConfig(t *testing.T, pkg string, names ...string) Files {
 // Package is a composer package installed in an app, which Laravel discovers
 // through the service provider ProviderClass(Name). Provider is that class's
 // PHP source after its namespace line, empty for a package with no provider.
+// DontDiscover is the package's own extra.laravel.dont-discover.
 type Package struct {
-	Name     string
-	Provider string
+	Name         string
+	Provider     string
+	DontDiscover []string
 }
 
 // ProviderClass is the class name of the service provider InstalledPackages
@@ -171,7 +173,9 @@ func Installed(t *testing.T, pkgs ...string) Files {
 // merges the package's config/<name>.php under <name>, name being the last
 // segment of pkg.
 func ConfigMerging(pkg string) Package {
-	return Package{Name: pkg, Provider: fmt.Sprintf(mergeConfigClass, path.Base(pkg), path.Base(pkg))}
+	return Package{
+		Name: pkg, Provider: fmt.Sprintf(mergeConfigClass, path.Base(pkg), path.Base(pkg)), DontDiscover: nil,
+	}
 }
 
 // InstalledPackages is the composer metadata of an app with pkgs installed:
@@ -194,16 +198,23 @@ func InstalledPackages(t *testing.T, pkgs ...Package) Files {
 	psr4.WriteString("<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n")
 
 	for _, pkg := range pkgs {
-		if pkg.Provider == "" {
-			packages = append(packages, installedPackage{Name: pkg.Name, InstallPath: "../" + pkg.Name, Extra: nil})
+		discovery := map[string]any{}
+		if len(pkg.DontDiscover) > 0 {
+			discovery["dont-discover"] = pkg.DontDiscover
+		}
 
-			continue
+		if pkg.Provider != "" {
+			discovery["providers"] = []string{ProviderClass(pkg.Name)}
 		}
 
 		packages = append(packages, installedPackage{
-			Name: pkg.Name, InstallPath: "../" + pkg.Name,
-			Extra: map[string]any{"laravel": map[string]any{"providers": []string{ProviderClass(pkg.Name)}}},
+			Name: pkg.Name, InstallPath: "../" + pkg.Name, Extra: map[string]any{"laravel": discovery},
 		})
+
+		if pkg.Provider == "" {
+			continue
+		}
+
 		fmt.Fprintf(&psr4, "    '%s\\\\' => array($vendorDir . '/%s/%s'),\n",
 			strings.ReplaceAll(providerNamespace(pkg.Name), `\`, `\\`), pkg.Name, providerSourceDir)
 		maps.Copy(files, PackageClass(pkg.Name, providerClass, pkg.Provider))

@@ -159,6 +159,21 @@ func TestConfigFollowsLaravelsPackageDiscovery(t *testing.T) {
 	}
 }
 
+func TestConfigDiscoversEveryPackageWhenOnlyAPackageDoesNotDiscoverAny(t *testing.T) {
+	t.Parallel()
+
+	tree := laraveltest.InstalledPackages(t,
+		laraveltest.ConfigMerging(acmePackage),
+		laraveltest.Package{Name: "acme/quiet", Provider: "", DontDiscover: []string{"*"}},
+	)
+	tree[laravel.VendorConfigFile(acmePackage, widgetsConfigName)] = `<?php return ['size' => 3];`
+
+	files, err := laraveltest.Project(t, tree).ConfigFiles()
+	if want := []string{widgetsConfigName}; err != nil || !slices.Equal(files, want) {
+		t.Errorf("ConfigFiles() = %v, %v; want %v, only the root composer.json ignores every package", files, err, want)
+	}
+}
+
 func packageToolsProvider(configure string) string {
 	return `use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
@@ -182,10 +197,14 @@ func TestConfigReadsPackageToolsConfigFiles(t *testing.T) {
 			Provider: packageToolsProvider(
 				`$package->hasConfigFile('ignored')->name('laravel-tools'); $package->hasConfigFile();`,
 			),
+			DontDiscover: nil,
 		},
 		laraveltest.Package{
-			Name:     acmePackage,
-			Provider: packageToolsProvider(`$package->name('acme')->hasConfigFile(['acme', 'acme/extra', 'absent']);`),
+			Name: acmePackage,
+			Provider: packageToolsProvider(
+				`$package->name('acme')->hasConfigFile(['acme', 'acme/extra', 'absent']);`,
+			),
+			DontDiscover: nil,
 		},
 	)
 	tree[laravel.VendorConfigFile(toolsPackage, "tools")] = `<?php return ['enabled' => true];`
@@ -216,6 +235,7 @@ func TestConfigAProviderWritesIsUnknownBelowTheWrittenKey(t *testing.T) {
     }
 }
 `,
+		DontDiscover: nil,
 	})
 	tree[laravel.AppConfigFile("auth")] = `<?php return ['guards' => ['web' => ['driver' => 'session']]];`
 
@@ -249,6 +269,7 @@ func TestConfigAStaticMethodAProviderCallsWritesIsUnknown(t *testing.T) {
     }
 }
 `,
+		DontDiscover: nil,
 	})
 	maps.Copy(tree, laraveltest.PackageClass(acmePackage, "Connections", `class Connections extends Base
 {

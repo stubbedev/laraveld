@@ -28,6 +28,9 @@ const dotEnvExport = "export"
 // utf8BOM is the byte order mark phpdotenv strips from the start of a file.
 const utf8BOM = "\uFEFF"
 
+// phpTrimChars are the characters PHP's trim strips by default.
+const phpTrimChars = " \t\n\r\x00\x0B"
+
 // dotEnvQuotedNameMinLen is the shortest name phpdotenv unquotes: a quote,
 // one character and a quote.
 const dotEnvQuotedNameMinLen = 3
@@ -215,7 +218,7 @@ func parseDotEnvName(raw string) (string, error) {
 		name = strings.TrimLeft(name[len(dotEnvExport):], dotEnvSpace)
 	}
 
-	if phpQuoted(name, dotEnvQuotedNameMinLen) {
+	if len(name) >= dotEnvQuotedNameMinLen && (name[0] == '"' || name[0] == '\'') && name[len(name)-1] == name[0] {
 		name = name[1 : len(name)-1]
 	}
 

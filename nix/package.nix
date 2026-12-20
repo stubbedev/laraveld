@@ -29,8 +29,8 @@
         # is reproducible. Bump after any `go get` / `go mod tidy` that changes
         # go.sum: `nix build` prints the expected hash on mismatch, or run
         # `just sync-flake`.
-        # go-sum: 10125d670325a519216a54568d39b412c6152065cd3bede9bd1074bf053c29b9
-        vendorHash = "sha256-W2sRCB0Uv9nVOKIg00AMZPIsES99UoP7/pfJn9DrTyA=";
+        # go-sum: e4ce1a445edf26a631b85ba8cdf26cd555cde9187e660e4d595fc2ea0cd6d505
+        vendorHash = "sha256-EyzRByUnP7slqp6hd1uwESl43/cJRnIcT6sIZUq658U=";
 
         subPackages = ["."];
 

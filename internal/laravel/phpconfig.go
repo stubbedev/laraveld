@@ -147,23 +147,23 @@ func (p *Project) Config(key string) (ConfigValue, error) {
 	}
 
 	for _, seg := range segs[1:] {
-		arr, isArr := value.(*phpArray)
-		if !isArr {
-			return notFoundConfig(!isResolved(value)), nil
+		if !value.isArray() {
+			return notFoundConfig(!value.known()), nil
 		}
 
 		var found bool
 
-		value, found = arr.lookup(stringKey(seg))
+		value, found = value.lookup(seg)
 		if !found {
-			return notFoundConfig(!isResolved(value)), nil
+			return notFoundConfig(!value.known()), nil
 		}
 	}
 
-	exported, lossy := exportValue(value)
-	if !isResolved(value) {
+	if !value.known() {
 		return notFoundConfig(true), nil
 	}
+
+	exported, lossy := value.export()
 
 	return ConfigValue{Value: exported, Found: true, Lossy: lossy}, nil
 }
@@ -310,7 +310,7 @@ type configMemo struct {
 }
 
 type configResult struct {
-	value any
+	value configValue
 	err   error
 }
 
@@ -329,7 +329,7 @@ func (p *Project) configLayout() (*configLayout, error) {
 	return p.config.layout, p.config.layoutErr
 }
 
-func (p *Project) configName(name string) (any, error) {
+func (p *Project) configName(name string) (configValue, error) {
 	p.config.mu.Lock()
 	result, done := p.config.values[name]
 	p.config.mu.Unlock()
@@ -348,10 +348,12 @@ func (p *Project) configName(name string) (any, error) {
 }
 
 func (layout *configLayout) names() []string {
-	if layout.cached != nil {
-		names := make([]string, 0, len(layout.cached.entries))
-		for _, entry := range layout.cached.entries {
-			if entry.known {
+	if layout.cache != "" {
+		items := layout.cached.Items()
+		names := make([]string, 0, len(items))
+
+		for _, item := range items {
+			if entry := itemEntry(item); entry.known {
 				names = append(names, entry.key.String())
 			}
 		}

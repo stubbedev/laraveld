@@ -2,17 +2,19 @@ package laravel
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/stubbedev/phpkit/ast"
 	"github.com/stubbedev/phpkit/composer"
+	"github.com/stubbedev/phpkit/consteval"
 	"github.com/stubbedev/phpkit/hostfs"
+	phplaravel "github.com/stubbedev/phpkit/laravel"
 	"github.com/stubbedev/phpkit/phpfile"
 )
 
@@ -25,13 +27,11 @@ const PackagesCacheFile = bootstrapCacheDir + "packages.php"
 const BootstrapProvidersFile = "bootstrap/providers.php"
 
 const (
-	mergeConfigMethod      = "mergeConfigFrom"
-	bootMethod             = "boot"
-	packagesCacheEnv       = "APP_PACKAGES_CACHE"
-	installedManifest      = "installed.json"
-	composerVendorSubdir   = "composer"
-	providersKey           = "providers"
-	dontDiscoverEverything = "*"
+	mergeConfigMethod    = "mergeConfigFrom"
+	bootMethod           = "boot"
+	packagesCacheEnv     = "APP_PACKAGES_CACHE"
+	installedManifest    = "installed.json"
+	composerVendorSubdir = "composer"
 
 	packageToolsProvider  = `Spatie\LaravelPackageTools\PackageServiceProvider`
 	packageToolsConfigure = "configurePackage"
@@ -42,6 +42,7 @@ const (
 	packageToolsConfigDir = "../config"
 
 	configFunction    = "config"
+	envFunction       = "env"
 	configSetMethod   = "set"
 	configFacade      = `Illuminate\Support\Facades\Config`
 	configFacadeAlias = "Config"
@@ -55,18 +56,9 @@ type configMerge struct {
 }
 
 type vendorPackages struct {
-	autoload   *composer.Autoload
-	framework  string
-	discovered []string
-}
-
-type laravelDiscovery struct {
-	Providers    []string `json:"providers"`
-	DontDiscover []string `json:"dont-discover"` //nolint:tagliatelle // composer's own key
-}
-
-type laravelExtra struct {
-	Laravel laravelDiscovery `json:"laravel"`
+	autoload  *composer.Autoload
+	framework string
+	installed string
 }
 
 type packageToolsPackage struct {
@@ -123,13 +115,13 @@ func (p *Project) vendorPackages() (*vendorPackages, bool, error) {
 	vendor, err := loadCached(
 		p.cache,
 		manifest,
-		func([]byte) (*vendorPackages, error) { return p.loadVendorPackages() },
+		func([]byte) (*vendorPackages, error) { return p.loadVendorPackages(manifest) },
 	)
 
 	return vendor, err == nil, err
 }
 
-func (p *Project) loadVendorPackages() (*vendorPackages, error) {
+func (p *Project) loadVendorPackages(manifest string) (*vendorPackages, error) {
 	autoload, err := composer.Load(composer.OSHost(), p.root)
 	if err != nil {
 		return nil, fmt.Errorf("load the composer autoloader of %s: %w", p.root, err)
@@ -140,12 +132,7 @@ func (p *Project) loadVendorPackages() (*vendorPackages, error) {
 		return nil, fmt.Errorf("read the installed packages of %s: %w", p.root, err)
 	}
 
-	discovered, err := discoveredProviders(autoload.Extra(), installed)
-	if err != nil {
-		return nil, err
-	}
-
-	return &vendorPackages{autoload: autoload, framework: frameworkDir(installed), discovered: discovered}, nil
+	return &vendorPackages{autoload: autoload, framework: frameworkDir(installed), installed: manifest}, nil
 }
 
 func frameworkDir(installed []composer.Package) string {
@@ -157,98 +144,43 @@ func frameworkDir(installed []composer.Package) string {
 	return installed[i].Dir
 }
 
-func discoveredProviders(rootExtra json.RawMessage, installed []composer.Package) ([]string, error) {
-	root, err := parseLaravelExtra(rootExtra)
-	if err != nil {
-		return nil, fmt.Errorf("%s extra: %w", ComposerManifestFile, err)
-	}
-
-	ignored := slices.Clone(root.Laravel.DontDiscover)
-	extras := make([]laravelExtra, len(installed))
-
-	for index, pkg := range installed {
-		extras[index], err = parseLaravelExtra(pkg.Extra)
-		if err != nil {
-			return nil, fmt.Errorf("extra of %s: %w", pkg.Name, err)
-		}
-
-		ignored = append(ignored, extras[index].Laravel.DontDiscover...)
-	}
-
-	if slices.Contains(ignored, dontDiscoverEverything) {
-		return nil, nil
-	}
-
-	var providers []string
-
-	for i, pkg := range installed {
-		if !slices.Contains(ignored, pkg.Name) {
-			providers = append(providers, extras[i].Laravel.Providers...)
-		}
-	}
-
-	return providers, nil
-}
-
-func parseLaravelExtra(raw json.RawMessage) (laravelExtra, error) {
-	var extra laravelExtra
-	if len(raw) == 0 || string(raw) == "[]" {
-		return extra, nil
-	}
-
-	err := json.Unmarshal(raw, &extra)
-	if err != nil {
-		return extra, fmt.Errorf("decode the laravel discovery settings: %w", err)
-	}
-
-	return extra, nil
-}
-
 func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
 	processOnly := environment{process: p.env.process, files: nil}
 
-	providers := vendor.discovered
-
-	if manifest := p.cachePath(processOnly, packagesCacheEnv, PackagesCacheFile); isFile(manifest) {
-		cached, err := p.evalFile(manifest)
-		if err != nil {
-			return nil, err
-		}
-
-		providers = manifestProviders(cached)
+	manifest := p.cachePath(processOnly, packagesCacheEnv, PackagesCacheFile)
+	if !isFile(manifest) {
+		manifest = vendor.installed
 	}
 
-	if isFile(p.Path(BootstrapProvidersFile)) {
-		app, err := p.evalFile(p.Path(BootstrapProvidersFile))
-		if err != nil {
-			return nil, err
-		}
-
-		providers = slices.Concat(providers, stringValues(app))
+	providers, err := loadCached(p.cache, manifest, func([]byte) ([]string, error) {
+		return phplaravel.Providers(hostfs.OS(), vendor.autoload, processOnly.lookup)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the package providers of %s: %w", p.root, err)
 	}
 
-	return providers, nil
+	if !isFile(p.Path(BootstrapProvidersFile)) {
+		return providers, nil
+	}
+
+	app, err := p.runFile(p.Path(BootstrapProvidersFile))
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.Concat(providers, texts(app)), nil
 }
 
-func manifestProviders(manifest any) []string {
-	packages, isArr := manifest.(*phpArray)
-	if !isArr {
-		return nil
-	}
+func texts(value consteval.Value) []string {
+	out := make([]string, 0, len(value.Items()))
 
-	var providers []string
-
-	for _, pkg := range packages.entries {
-		settings, isArr := pkg.value.(*phpArray)
-		if !isArr {
-			continue
+	for _, item := range value.Items() {
+		if text, isText := item.Value.Text(); isText {
+			out = append(out, text)
 		}
-
-		list, _ := settings.lookup(stringKey(providersKey))
-		providers = append(providers, stringValues(list)...)
 	}
 
-	return providers
+	return out
 }
 
 func (p *Project) providerMerges(autoload *composer.Autoload, class string) ([]configMerge, error) {
@@ -284,7 +216,7 @@ func (p *Project) compileProvider(path string, src []byte) (*providerScan, error
 	scan := &providerScan{merges: nil, calls: nil}
 
 	err := parsePHP(path, src, func(file *phpfile.File) error {
-		reader := providerReader{project: p, file: file, path: path}
+		reader := p.providerReader(file, path)
 
 		ast.Walk(file.Tree.Program().Node(), func(node ast.Node) bool {
 			class, isClass := ast.As[ast.ClassDecl](node)
@@ -303,9 +235,22 @@ func (p *Project) compileProvider(path string, src []byte) (*providerScan, error
 }
 
 type providerReader struct {
-	project *Project
-	file    *phpfile.File
-	path    string
+	file *phpfile.File
+	path string
+	eval consteval.Options
+}
+
+func (p *Project) providerReader(file *phpfile.File, path string) providerReader {
+	eval := p.eval
+	eval.File = path
+	eval.Functions = maps.Clone(eval.Functions)
+	delete(eval.Functions, consteval.FunctionKey(envFunction))
+
+	return providerReader{file: file, path: path, eval: eval}
+}
+
+func (r providerReader) interpreter() *consteval.Interpreter {
+	return consteval.NewInterpreter(r.file.Src, r.file.Names, r.eval)
 }
 
 func (r providerReader) class(class ast.ClassDecl) []configMerge {
@@ -331,10 +276,8 @@ func (r providerReader) class(class ast.ClassDecl) []configMerge {
 	return merges
 }
 
-func (r providerReader) compiler() compiler { return compiler{file: r.file, path: r.path} }
-
-func (r providerReader) scopeAt(method ast.Method, offset uint32) *evalScope {
-	scope := newScope(r.project.root, nil)
+func (r providerReader) interpreterAt(method ast.Method, offset uint32) *consteval.Interpreter {
+	eval := r.interpreter()
 
 	for _, stmt := range method.Body().Stmts().All() {
 		if stmt.Span().Start >= offset {
@@ -342,11 +285,25 @@ func (r providerReader) scopeAt(method ast.Method, offset uint32) *evalScope {
 		}
 
 		if expr, isExpr := ast.As[ast.ExprStmt](stmt); isExpr && expr.Expr().Kind() == ast.KindAssign {
-			r.compiler().expr(expr.Expr()).eval(scope)
+			eval.Eval(expr.Expr())
 		}
 	}
 
-	return scope
+	return eval
+}
+
+func plainArgs(list ast.ArgList) ([]ast.Expr, bool) {
+	args := make([]ast.Expr, 0, list.Args().Len())
+
+	for _, arg := range list.Args().All() {
+		if !arg.Name().IsNil() || arg.Unpack() || arg.Placeholder() {
+			return nil, false
+		}
+
+		args = append(args, arg.Value())
+	}
+
+	return args, !list.RestPlaceholder()
 }
 
 func (r providerReader) mergeCalls(method ast.Method, boot bool) []configMerge {
@@ -358,20 +315,20 @@ func (r providerReader) mergeCalls(method ast.Method, boot bool) []configMerge {
 			return true
 		}
 
-		args, plain := r.compiler().args(call.Args())
+		args, plain := plainArgs(call.Args())
 		if !plain || len(args) != 2 {
 			return true
 		}
 
-		scope := r.scopeAt(method, call.Span().Start)
-		path, key := args[0].eval(scope), args[1].eval(scope)
+		eval := r.interpreterAt(method, call.Span().Start)
+		path, key := eval.Eval(args[0]), eval.Eval(args[1])
 
-		keyText, isKey := key.(string)
+		keyText, isKey := key.Text()
 		if !isKey {
 			return true
 		}
 
-		pathText, isPath := path.(string)
+		pathText, isPath := path.Text()
 		if isPath && filepath.IsAbs(pathText) {
 			pathText = filepath.Clean(pathText)
 		} else {
@@ -424,19 +381,19 @@ func (r providerReader) packageToolsPackage(method ast.Method) packageToolsPacka
 	})
 
 	pkg := packageToolsPackage{name: "", configs: nil}
-	scope := newScope(r.project.root, nil)
+	eval := r.interpreter()
 
 	for _, call := range calls {
-		args, plain := r.compiler().args(call.Args())
+		args, plain := plainArgs(call.Args())
 
 		switch {
 		case !plain:
 		case r.file.Is(call.Name(), packageToolsName) && len(args) == 1:
-			if name, isText := args[0].eval(scope).(string); isText {
+			if name, isText := eval.Eval(args[0]).Text(); isText {
 				pkg.name = name
 			}
 		case r.file.Is(call.Name(), packageToolsConfig):
-			pkg.configs = pkg.configFileNames(args, scope)
+			pkg.configs = pkg.configFileNames(args, eval)
 		default:
 		}
 	}
@@ -453,29 +410,31 @@ func (pkg packageToolsPackage) shortName() string {
 	return pkg.name
 }
 
-func (pkg packageToolsPackage) configFileNames(args []phpExpr, scope *evalScope) []string {
+func (pkg packageToolsPackage) configFileNames(args []ast.Expr, eval *consteval.Interpreter) []string {
 	if len(args) == 0 {
 		return []string{pkg.shortName()}
 	}
 
-	switch value := args[0].eval(scope).(type) {
-	case nil:
+	value := eval.Eval(args[0])
+	if value.Kind() == consteval.Null {
 		return []string{pkg.shortName()}
-	case string:
-		return []string{value}
-	default:
-		return stringValues(value)
 	}
+
+	if name, isText := value.Text(); isText {
+		return []string{name}
+	}
+
+	return texts(value)
 }
 
 func (r providerReader) configWrites(within ast.Node) []configMerge {
 	var writes []configMerge
 
-	scope := newScope(r.project.root, nil)
+	eval := r.interpreter()
 
 	ast.Walk(within, func(node ast.Node) bool {
 		for _, key := range r.writtenConfigKeys(node) {
-			if text, isText := r.compiler().expr(key).eval(scope).(string); isText {
+			if text, isText := eval.Eval(key).Text(); isText {
 				writes = append(writes, configMerge{key: text, path: "", boot: false, optional: false})
 			}
 		}

@@ -273,33 +273,6 @@ func TestConfigUnknownExpressionIsLossy(t *testing.T) {
 	}
 }
 
-func TestStrSlug(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		in, sep, want string
-		ok            bool
-	}{
-		{in: "Laravel", sep: "_", want: "laravel", ok: true},
-		{in: "My App", sep: "-", want: "my-app", ok: true},
-		{in: "My_App  Name", sep: "-", want: "my-app-name", ok: true},
-		{in: "my-app", sep: "_", want: "my_app", ok: true},
-		{in: "user@host!", sep: "-", want: "user-at-host", ok: true},
-		{in: "--Edge--", sep: "-", want: "edge", ok: true},
-		{in: "Café", sep: "-", want: "", ok: false},
-		{in: "Hello  World--Foo_bar @ Home!", sep: "-", want: "hello-world-foo-bar-at-home", ok: true},
-		{in: "Hello  World--Foo_bar @ Home!", sep: "_", want: "hello_world_foo_bar_at_home", ok: true},
-		{in: " -Our_App- ", sep: "-", want: "our-app", ok: true},
-		{in: "a.b c", sep: ".", want: "a.b.c", ok: true},
-	}
-	for _, test := range tests {
-		got, ok := strSlug(test.in, test.sep)
-		if ok != test.ok || got != test.want {
-			t.Errorf("strSlug(%q, %q) = %q, %v; want %q, %v", test.in, test.sep, got, ok, test.want, test.ok)
-		}
-	}
-}
-
 func TestConfigStringAccessorsKeepAnEmptyStringAndNull(t *testing.T) {
 	t.Parallel()
 

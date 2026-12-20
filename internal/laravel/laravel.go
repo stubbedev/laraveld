@@ -16,6 +16,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/stubbedev/phpkit/consteval"
+	phplaravel "github.com/stubbedev/phpkit/laravel"
+	"github.com/stubbedev/phpkit/token"
 )
 
 // DefaultPHPBin is the php executable artisan runs under when Options.PHP is
@@ -84,6 +88,7 @@ type Project struct {
 	cache   *Cache
 	envFile string
 	env     environment
+	eval    consteval.Options
 	config  *configMemo
 }
 
@@ -113,6 +118,7 @@ func New(root string, opts Options) (*Project, error) {
 		cache:   cache,
 		envFile: SelectEnvFile(root, opts.EnvName, processEnv),
 		env:     environment{process: processEnv, files: nil},
+		eval:    consteval.Options{File: "", Functions: nil, Constant: nil},
 		config:  newConfigMemo(),
 	}
 
@@ -122,6 +128,9 @@ func New(root string, opts Options) (*Project, error) {
 	}
 
 	project.env.files = files
+	project.eval = phplaravel.Environment{
+		Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: token.Latest,
+	}.Options("")
 
 	return project, nil
 }
@@ -186,13 +195,14 @@ func (p *Project) Path(rel ...string) string {
 
 // LookupEnv returns the variable key as Laravel's env() resolves it, the
 // process environment first, then the project's env files, cast to a string
-// as PHP casts it (PHPString), and whether it is set. An empty value is set,
+// as PHP casts it, and whether it is set. An empty value is set,
 // and so are null and false, which cast empty, since env() returns them
 // rather than its default.
 func (p *Project) LookupEnv(key string) (string, bool) {
-	value, found := lookupEnv(p.env, key)
+	value, found := p.env.value(key)
+	text, _ := value.StringCast()
 
-	return PHPString(value), found
+	return text, found
 }
 
 // EnvOr is env($key, $default) as a string: LookupEnv's value, or def when
@@ -389,9 +399,12 @@ func SelectEnvFile(root, envName string, processEnv func(string) (string, bool))
 		return SpecificEnvFile(envName)
 	}
 
-	appEnv, _ := lookupEnv(environment{process: processEnv, files: nil}, appEnvKey)
-	if PHPTruthy(appEnv) && isFile(filepath.Join(root, SpecificEnvFile(PHPString(appEnv)))) {
-		return SpecificEnvFile(PHPString(appEnv))
+	appEnv, _ := environment{process: processEnv, files: nil}.value(appEnvKey)
+	truthy, _ := appEnv.BoolCast()
+	name, _ := appEnv.StringCast()
+
+	if truthy && isFile(filepath.Join(root, SpecificEnvFile(name))) {
+		return SpecificEnvFile(name)
 	}
 
 	return DotEnv
@@ -446,37 +459,13 @@ func (p *Project) command(ctx context.Context, argv []string) *exec.Cmd {
 	return cmd
 }
 
-func lookupEnv(env environment, key string) (any, bool) {
-	raw, found := env.lookup(key)
-	if !found {
-		return nil, false
+// value is the variable key as env() casts it, and whether it is set; an
+// unset variable is null.
+func (env environment) value(key string) (consteval.Value, bool) {
+	raw, set := env.lookup(key)
+	if !set {
+		return consteval.Value{}, false
 	}
 
-	return castEnv(raw), true
-}
-
-func castEnv(raw string) any {
-	switch strings.ToLower(raw) {
-	case phpLitTrue, "(true)":
-		return true
-	case phpLitFalse, "(false)":
-		return false
-	case phpLitNull, "(null)":
-		return nil
-	case "empty", "(empty)":
-		return ""
-	default:
-	}
-
-	if phpQuoted(raw, phpQuotedMinLen) {
-		return raw[1 : len(raw)-1]
-	}
-
-	return raw
-}
-
-const phpQuotedMinLen = 2
-
-func phpQuoted(s string, minLen int) bool {
-	return len(s) >= minLen && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0]
+	return phplaravel.EnvValue(raw), true
 }

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-)
 
-type unresolved struct{}
+	"github.com/stubbedev/phpkit/consteval"
+)
 
 type arrayKey struct {
 	str   string
@@ -43,31 +43,165 @@ func (k arrayKey) String() string {
 	return k.str
 }
 
-func keyOf(value any) (arrayKey, bool) {
-	switch typed := value.(type) {
-	case nil:
-		return stringKey(""), true
-	case bool:
-		if typed {
-			return intKey(1), true
+// configValue is a config value: as a PHP file evaluates it, or an array a
+// merge of config arrays built.
+type configValue struct {
+	value  consteval.Value
+	merged *phpArray
+}
+
+func evaluated(value consteval.Value) configValue { return configValue{value: value, merged: nil} }
+
+func mergedValue(arr *phpArray) configValue {
+	return configValue{value: consteval.Value{}, merged: arr}
+}
+
+func unknownValue() configValue { return evaluated(consteval.UnknownValue()) }
+
+func (c configValue) known() bool { return c.merged != nil || c.value.Kind() != consteval.Unknown }
+
+func (c configValue) isArray() bool { return c.merged != nil || c.value.Kind() == consteval.Array }
+
+func (c configValue) isNull() bool { return c.merged == nil && c.value.Kind() == consteval.Null }
+
+func (c configValue) array() (*phpArray, bool) {
+	if c.merged != nil {
+		return c.merged, true
+	}
+
+	if c.value.Kind() != consteval.Array {
+		return nil, false
+	}
+
+	items := c.value.Items()
+	arr := &phpArray{entries: make([]arrayEntry, 0, len(items)), partial: !c.value.Complete(), unknown: 0, next: 0}
+
+	for _, item := range items {
+		entry := itemEntry(item)
+		if !entry.known {
+			arr.pushUnknown(entry.value)
+
+			continue
 		}
 
-		return intKey(0), true
-	case int64:
-		return intKey(typed), true
-	case float64:
-		return intKey(int64(typed)), true
-	case string:
-		return stringKey(typed), true
-	default:
-		return intKey(0), false
+		arr.entries = append(arr.entries, entry)
+		if entry.key.isInt {
+			arr.next = max(arr.next, entry.key.num+1)
+		}
 	}
+
+	return arr, true
+}
+
+func (c configValue) lookup(key string) (configValue, bool) {
+	if c.merged != nil {
+		return c.merged.lookup(stringKey(key))
+	}
+
+	if value, found := c.value.Lookup(key); found {
+		return evaluated(value), true
+	}
+
+	if c.value.Complete() {
+		return evaluated(consteval.Value{}), false
+	}
+
+	return unknownValue(), false
+}
+
+func (c configValue) export() (any, bool) {
+	if c.merged != nil {
+		return exportEntries(c.merged.entries, sameEntry, c.merged.certain())
+	}
+
+	value := c.value
+
+	switch value.Kind() {
+	case consteval.Null:
+		return nil, false
+	case consteval.Bool:
+		b, _ := value.Bool()
+
+		return b, false
+	case consteval.Int:
+		n, _ := value.Int()
+
+		return n, false
+	case consteval.Float:
+		f, _ := value.Float()
+
+		return f, false
+	case consteval.String:
+		text, _ := value.Text()
+
+		return text, false
+	case consteval.Array:
+		return exportEntries(value.Items(), itemEntry, value.Complete())
+	case consteval.Path, consteval.ThisFile, consteval.Composite, consteval.Unknown:
+		return nil, true
+	}
+
+	return nil, true
+}
+
+func sameEntry(entry arrayEntry) arrayEntry { return entry }
+
+func itemEntry(item consteval.Item) arrayEntry {
+	if num, isInt := item.Key.Int(); isInt {
+		return arrayEntry{key: intKey(num), known: true, value: evaluated(item.Value)}
+	}
+
+	text, isText := item.Key.Text()
+
+	return arrayEntry{key: arrayKey{str: text, num: 0, isInt: false}, known: isText, value: evaluated(item.Value)}
+}
+
+func exportEntries[E any](entries []E, entryOf func(E) arrayEntry, certain bool) (any, bool) {
+	lossy := !certain
+
+	if isList(entries, entryOf) {
+		out := make([]any, len(entries))
+
+		for i, element := range entries {
+			var elemLossy bool
+
+			out[i], elemLossy = entryOf(element).value.export()
+			lossy = lossy || elemLossy
+		}
+
+		return out, lossy
+	}
+
+	out := make(map[string]any, len(entries))
+
+	for _, element := range entries {
+		entry := entryOf(element)
+		if !entry.known {
+			continue
+		}
+
+		value, elemLossy := entry.value.export()
+		out[entry.key.String()] = value
+		lossy = lossy || elemLossy
+	}
+
+	return out, lossy
+}
+
+func isList[E any](entries []E, entryOf func(E) arrayEntry) bool {
+	for i, element := range entries {
+		if entry := entryOf(element); !entry.known || !entry.key.isInt || entry.key.num != int64(i) {
+			return false
+		}
+	}
+
+	return true
 }
 
 type arrayEntry struct {
 	key   arrayKey
 	known bool
-	value any
+	value configValue
 }
 
 type phpArray struct {
@@ -77,20 +211,13 @@ type phpArray struct {
 	next    int64
 }
 
-func newList(values ...any) *phpArray {
-	out := &phpArray{
-		entries: make([]arrayEntry, len(values)), partial: false, unknown: 0, next: int64(len(values)),
-	}
-	for i, value := range values {
-		out.entries[i] = arrayEntry{key: intKey(int64(i)), known: true, value: value}
-	}
-
-	return out
+func newArray() *phpArray {
+	return &phpArray{entries: nil, partial: false, unknown: 0, next: 0}
 }
 
 func (arr *phpArray) certain() bool { return !arr.partial && arr.unknown == 0 }
 
-func (arr *phpArray) lookup(key arrayKey) (any, bool) {
+func (arr *phpArray) lookup(key arrayKey) (configValue, bool) {
 	for _, entry := range arr.entries {
 		if entry.known && entry.key == key {
 			return entry.value, true
@@ -98,13 +225,13 @@ func (arr *phpArray) lookup(key arrayKey) (any, bool) {
 	}
 
 	if arr.certain() {
-		return nil, false
+		return evaluated(consteval.Value{}), false
 	}
 
-	return unresolved{}, false
+	return unknownValue(), false
 }
 
-func (arr *phpArray) set(key arrayKey, value any) {
+func (arr *phpArray) set(key arrayKey, value configValue) {
 	if key.isInt && key.num >= arr.next {
 		arr.next = key.num + 1
 	}
@@ -120,22 +247,12 @@ func (arr *phpArray) set(key arrayKey, value any) {
 	arr.entries = append(arr.entries, arrayEntry{key: key, known: true, value: value})
 }
 
-func (arr *phpArray) push(value any) {
-	if !arr.certain() {
-		arr.pushUnknown(value)
-
-		return
-	}
-
-	arr.set(intKey(arr.next), value)
-}
-
-func (arr *phpArray) pushUnknown(value any) {
+func (arr *phpArray) pushUnknown(value configValue) {
 	arr.entries = append(arr.entries, arrayEntry{key: intKey(0), known: false, value: value})
 	arr.unknown++
 }
 
-func (arr *phpArray) with(key arrayKey, value any) *phpArray {
+func (arr *phpArray) with(key arrayKey, value configValue) *phpArray {
 	out := &phpArray{entries: slices.Clone(arr.entries), partial: arr.partial, unknown: arr.unknown, next: arr.next}
 	out.set(key, value)
 
@@ -164,134 +281,6 @@ func (arr *phpArray) merged(over *phpArray) *phpArray {
 	return out
 }
 
-func (arr *phpArray) isList() bool {
-	for i, entry := range arr.entries {
-		if !entry.known || !entry.key.isInt || entry.key.num != int64(i) {
-			return false
-		}
-	}
-
-	return true
-}
-
-func exportValue(value any) (any, bool) {
-	switch typed := value.(type) {
-	case unresolved:
-		return nil, true
-	case *phpArray:
-		return exportArray(typed)
-	default:
-		return value, false
-	}
-}
-
-func exportArray(arr *phpArray) (any, bool) {
-	lossy := !arr.certain()
-
-	if arr.isList() {
-		out := make([]any, len(arr.entries))
-
-		for i, entry := range arr.entries {
-			var elemLossy bool
-
-			out[i], elemLossy = exportValue(entry.value)
-			lossy = lossy || elemLossy
-		}
-
-		return out, lossy
-	}
-
-	out := make(map[string]any, len(arr.entries))
-
-	for _, entry := range arr.entries {
-		if !entry.known {
-			continue
-		}
-
-		value, elemLossy := exportValue(entry.value)
-		out[entry.key.String()] = value
-		lossy = lossy || elemLossy
-	}
-
-	return out, lossy
-}
-
-func identical(left, right any) any {
-	if !isResolved(left) || !isResolved(right) {
-		return unresolved{}
-	}
-
-	leftArr, leftIsArr := left.(*phpArray)
-	rightArr, rightIsArr := right.(*phpArray)
-
-	if !leftIsArr || !rightIsArr {
-		return left == right
-	}
-
-	return identicalArrays(leftArr, rightArr)
-}
-
-func identicalArrays(left, right *phpArray) any {
-	if !left.certain() || !right.certain() {
-		return unresolved{}
-	}
-
-	if len(left.entries) != len(right.entries) {
-		return false
-	}
-
-	for i, entry := range left.entries {
-		if entry.key != right.entries[i].key {
-			return false
-		}
-
-		result := identical(entry.value, right.entries[i].value)
-		if same, known := result.(bool); !known || !same {
-			return result
-		}
-	}
-
-	return true
-}
-
-func stringValues(value any) []string {
-	arr, isArr := value.(*phpArray)
-	if !isArr {
-		return nil
-	}
-
-	out := make([]string, 0, len(arr.entries))
-
-	for _, entry := range arr.entries {
-		if text, isText := entry.value.(string); isText {
-			out = append(out, text)
-		}
-	}
-
-	return out
-}
-
-func isResolved(value any) bool {
-	_, unknown := value.(unresolved)
-
-	return !unknown
-}
-
-func truthy(value any) any {
-	switch typed := value.(type) {
-	case unresolved:
-		return unresolved{}
-	case *phpArray:
-		if len(typed.entries) == 0 && typed.partial {
-			return unresolved{}
-		}
-
-		return len(typed.entries) > 0
-	default:
-		return PHPTruthy(value)
-	}
-}
-
 const phpPrecision = 14
 
 // PHPString converts a value the way PHP's string conversion does: null and
@@ -313,7 +302,7 @@ func PHPString(val any) string {
 		return strconv.FormatInt(typed, 10)
 	case float64:
 		return phpFloatString(typed)
-	case []any, map[string]any, *phpArray:
+	case []any, map[string]any:
 		return "Array"
 	default:
 		return fmt.Sprint(val)
@@ -377,63 +366,7 @@ func PHPTruthy(val any) bool {
 		return len(typed) > 0
 	case map[string]any:
 		return len(typed) > 0
-	case *phpArray:
-		return len(typed.entries) > 0
 	default:
 		return true
 	}
 }
-
-func phpNumber(val any) any {
-	switch typed := val.(type) {
-	case bool:
-		if typed {
-			return int64(1)
-		}
-
-		return int64(0)
-	case int64, float64:
-		return typed
-	case string:
-		lead := leadingNumber.FindString(strings.TrimLeft(typed, phpSpaceChars))
-
-		num, err := strconv.ParseInt(lead, 10, 64)
-		if err == nil {
-			return num
-		}
-
-		float, _ := strconv.ParseFloat(lead, 64)
-
-		return float
-	default:
-		return int64(0)
-	}
-}
-
-func phpFloat(val any) float64 {
-	switch num := phpNumber(val).(type) {
-	case int64:
-		return float64(num)
-	case float64:
-		return num
-	default:
-		return 0
-	}
-}
-
-func phpInt(val any) int64 {
-	switch num := phpNumber(val).(type) {
-	case int64:
-		return num
-	case float64:
-		if math.IsNaN(num) || math.IsInf(num, 0) {
-			return 0
-		}
-
-		return int64(num)
-	default:
-		return 0
-	}
-}
-
-var leadingNumber = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?`)
