@@ -129,7 +129,7 @@ func TestPortHolder(t *testing.T) {
 func TestCheckPortFreeNamesTheHolder(t *testing.T) {
 	t.Parallel()
 
-	listener, port := testnet.Listen(t)
+	_, port := testnet.Listen(t)
 
 	err := checkPortFree(t.Context(), serve.DefaultHost, port)
 	if !errors.Is(err, errPortInUse) {
@@ -140,14 +140,9 @@ func TestCheckPortFreeNamesTheHolder(t *testing.T) {
 		t.Fatalf("err = %v, want it to name this process", err)
 	}
 
-	err = listener.Close()
+	err = checkPortFree(t.Context(), serve.DefaultHost, testnet.FreePort(t))
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = checkPortFree(t.Context(), serve.DefaultHost, port)
-	if err != nil {
-		t.Fatalf("a released port: %v", err)
+		t.Fatalf("a free port: %v", err)
 	}
 }
 

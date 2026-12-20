@@ -69,9 +69,15 @@ func Listen(tb testing.TB) (net.Listener, int) {
 }
 
 // FreePort is a port that is free now and that no other test of this
-// process is handed.
+// process is handed. Its probe listener is open only while syscall.ForkLock
+// is held for reading, so no child process forked meanwhile holds a copy of
+// the socket, which would keep the port bound until the child's exec had
+// released it.
 func FreePort(tb testing.TB) int {
 	tb.Helper()
+
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 
 	listener, port := Listen(tb)
 
