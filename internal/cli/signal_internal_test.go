@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/stubbedev/laraveld/internal/reaper"
 	"github.com/stubbedev/laraveld/internal/testwait"
 	"github.com/stubbedev/laraveld/version"
 )
@@ -30,8 +31,21 @@ var built struct {
 	err  error
 }
 
+//nolint:gochecknoglobals // the test binary run as the reaper of every group its tests start; TestMain closes it
+var testReaper = reaper.NewGuard(spawnReaper)
+
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == reapName {
+		os.Exit(Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
 	code := m.Run()
+
+	err := testReaper.Close()
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		code = max(code, exitFailure)
+	}
 
 	if built.dir != "" {
 		err := os.RemoveAll(built.dir)
@@ -83,11 +97,18 @@ func laraveldBinary(t *testing.T) string {
 func startBinary(t *testing.T, environ map[string]string, args ...string) (*liveRun, *os.Process) {
 	t.Helper()
 
-	binary := laraveldBinary(t)
+	return startExecutable(t, laraveldBinary(t), environ, args...)
+}
+
+// startExecutable runs binary with args as a subprocess under environ;
+// stopping the run sends it SIGTERM.
+func startExecutable(t *testing.T, binary string, environ map[string]string, args ...string) (*liveRun, *os.Process) {
+	t.Helper()
+
 	started := make(chan *os.Process, 1)
 
 	live := startLive(t, environ, func(ctx context.Context, process host) int {
-		cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the built laraveld under test
+		cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: laraveld or this test binary
 		cmd.Env = process.environ()
 		cmd.Stdout = process.stdout
 		cmd.Stderr = process.stderr
@@ -180,7 +201,7 @@ func TestMainSecondSignalKillsTheGroupAndExits130(t *testing.T) {
 	live, process := startBinary(t, map[string]string{pathVar: os.Getenv(pathVar)},
 		"-C", watchedApp(t), runName, "--"+noWatchFlag, longGrace, "--",
 		"sh", "-c", `trap "echo `+trappedTerm+`" TERM; (trap "" TERM; exec sleep 300) & echo "$$ $!"; `+
-			`while :; do wait; done`)
+			`until wait $!; do :; done`)
 
 	group := pids(t, strings.Fields(live.line()))
 

@@ -2,14 +2,21 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stubbedev/laraveld/internal/testwait"
+)
+
+const (
+	killedBinaryEnv  = "LARAVELD_TEST_KILLED_BINARY"
+	killedBinaryTest = "TestHelperKilledBinary"
 )
 
 var (
@@ -64,7 +71,7 @@ func (g *fakeGuard) releasedGroups() []int {
 }
 
 func newGroupSet() *groupSet {
-	return newGuardedGroupSet(newFakeGuard())
+	return newGuardedGroupSet(testReaper)
 }
 
 func sleepArgv() []string {
@@ -155,6 +162,38 @@ func TestMainKilledStillStopsTheGroup(t *testing.T) {
 	live, process := startBinary(t, map[string]string{pathVar: os.Getenv(pathVar)},
 		"-C", watchedApp(t), runName, "--"+noWatchFlag, testGrace, "--",
 		"sh", "-c", `sleep 300 & echo "$$ $!"; wait`)
+
+	group := pids(t, strings.Fields(live.line()))
+
+	sendSignal(t, process, syscall.SIGKILL)
+	live.wait()
+
+	requireGroupGone(t, group[0], group[1])
+}
+
+func TestHelperKilledBinary(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(killedBinaryEnv) == "" {
+		t.Skip("runs only as the test binary TestAKilledTestBinaryLeavesNoChildRunning kills")
+	}
+
+	live := startRun(t, "-C", watchedApp(t), runName, "--"+noWatchFlag, testGrace, "--",
+		"sh", "-c", `sleep 300 & echo "$$ $!"; wait`)
+
+	_, err := fmt.Fprintln(os.Stdout, live.line())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	<-time.After(testwait.Timeout)
+}
+
+func TestAKilledTestBinaryLeavesNoChildRunning(t *testing.T) {
+	t.Parallel()
+
+	live, process := startExecutable(t, os.Args[0],
+		map[string]string{pathVar: os.Getenv(pathVar), killedBinaryEnv: "1"}, "-test.run=^"+killedBinaryTest+"$")
 
 	group := pids(t, strings.Fields(live.line()))
 

@@ -30,6 +30,7 @@ const (
 	testName    = "worker"
 	crashCode   = 3
 	sleepLong   = "exec sleep 300"
+	pollLong    = "i=0; while [ $i -lt 6000 ]; do sleep 0.05; i=$((i+1)); done"
 	eventBuffer = 64
 	killedCode  = 128 + int(syscall.SIGKILL)
 )
@@ -324,7 +325,7 @@ func TestChangeDuringSlowStopRestartsOnceMore(t *testing.T) {
 		return Restart
 	}
 
-	script := "trap 'echo term' TERM; echo ready; while :; do sleep 0.05; done"
+	script := "trap 'echo term' TERM; echo ready; " + pollLong
 	sup := supervise(t, shStart(script, writer), changes, onChange)
 
 	started := sup.next(Started)
@@ -361,7 +362,7 @@ func TestCancelDuringRestartKeepsTheGraceAndStartsNothing(t *testing.T) {
 	reader, writer := lineReader(t)
 	changes := make(chan watch.Batch, 1)
 	groups := make(chan *procgroup.Group, 2)
-	start := shStart("trap 'echo term; sleep 0.3; exit 0' TERM; echo ready; while :; do sleep 0.05; done", writer)
+	start := shStart("trap 'echo term; sleep 0.3; exit 0' TERM; echo ready; "+pollLong, writer)
 
 	sup := supervise(t, func(ctx context.Context, stderr io.Writer) (*procgroup.Group, error) {
 		group, err := start(ctx, stderr)
