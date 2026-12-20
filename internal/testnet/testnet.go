@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/stubbedev/laraveld/internal/portprobe"
 	"github.com/stubbedev/laraveld/internal/serve"
 )
 
@@ -22,7 +23,6 @@ const (
 	portBase = 20000
 	portSpan = 12000
 	network  = "tcp"
-	anyPort  = 0
 )
 
 //nolint:gochecknoglobals // the one sequence of test ports every test of the process draws from
@@ -33,7 +33,7 @@ var ports atomic.Int64
 func ListenEphemeral(tb testing.TB) net.Listener {
 	tb.Helper()
 
-	listener, err := listenOn(tb, anyPort)
+	listener, err := listenOn(tb, portprobe.AnyPort)
 	if err != nil {
 		tb.Fatalf("testnet: listen: %v", err)
 	}
@@ -46,47 +46,56 @@ func ListenEphemeral(tb testing.TB) net.Listener {
 func Listen(tb testing.TB) (net.Listener, int) {
 	tb.Helper()
 
+	var listener net.Listener
+
+	port := claim(tb, func(port int) error {
+		var err error
+
+		listener, err = listenOn(tb, port)
+
+		return err
+	})
+
+	return listener, port
+}
+
+// FreePort is a port that portprobe.Probe found free and that no other test
+// of this process is handed.
+func FreePort(tb testing.TB) int {
+	tb.Helper()
+
+	return claim(tb, func(port int) error {
+		_, err := portprobe.Probe(tb.Context(), serve.DefaultHost, port)
+
+		return err //nolint:wrapcheck // claim names the port
+	})
+}
+
+// claim hands take the ports of this process in turn until one is not in
+// use, and returns it.
+func claim(tb testing.TB, take func(port int) error) int {
+	tb.Helper()
+
 	offset := int64(os.Getpid()) % portSpan
 
 	for range portSpan {
 		port := portBase + int((offset+ports.Add(1))%portSpan)
 
-		listener, err := listenOn(tb, port)
+		err := take(port)
 		if errors.Is(err, syscall.EADDRINUSE) {
 			continue
 		}
 
 		if err != nil {
-			tb.Fatalf("testnet: listen: %v", err)
+			tb.Fatalf("testnet: port %d: %v", port, err)
 		}
 
-		return listener, port
+		return port
 	}
 
 	tb.Fatalf("testnet: no free port in %d-%d", portBase, portBase+portSpan)
 
-	return nil, 0
-}
-
-// FreePort is a port that is free now and that no other test of this
-// process is handed. Its probe listener is open only while syscall.ForkLock
-// is held for reading, so no child process forked meanwhile holds a copy of
-// the socket, which would keep the port bound until the child's exec had
-// released it.
-func FreePort(tb testing.TB) int {
-	tb.Helper()
-
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-
-	listener, port := Listen(tb)
-
-	err := listener.Close()
-	if err != nil {
-		tb.Fatalf("testnet: close port %d: %v", port, err)
-	}
-
-	return port
+	return 0
 }
 
 // FreeAddr is the host:port of a FreePort, an address nothing listens on.

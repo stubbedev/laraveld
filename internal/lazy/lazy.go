@@ -31,7 +31,6 @@ const (
 
 	network     = "tcp"
 	dialTimeout = time.Second
-	anyPort     = "0"
 )
 
 // Kind names a lifecycle event of a lazy part.
@@ -130,28 +129,6 @@ func Dial(ctx context.Context, address string) (net.Conn, error) {
 	}
 
 	return conn, nil
-}
-
-// FreePort is a port of host that nothing listens on now, picked by the
-// kernel.
-func FreePort(ctx context.Context, host string) (int, error) {
-	listener, err := Listen(ctx, net.JoinHostPort(host, anyPort))
-	if err != nil {
-		return 0, err
-	}
-
-	addr, isTCP := listener.Addr().(*net.TCPAddr)
-
-	closeErr := listener.Close()
-	if closeErr != nil {
-		return 0, fmt.Errorf("release the free port probe on %s: %w", host, closeErr)
-	}
-
-	if !isTCP {
-		return 0, fmt.Errorf("free port on %s: %w %s", host, net.UnknownNetworkError(network), listener.Addr())
-	}
-
-	return addr.Port, nil
 }
 
 type run struct {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/stubbedev/laraveld/internal/devconfig"
 	"github.com/stubbedev/laraveld/internal/laravel"
+	"github.com/stubbedev/laraveld/internal/portprobe"
 )
 
 const (
@@ -84,21 +85,12 @@ func appEnv(project *laravel.Project) func(string) string {
 }
 
 func checkPortFree(ctx context.Context, host string, port int) error {
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-
-	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", address)
-	if err == nil {
-		closeErr := listener.Close()
-		if closeErr != nil {
-			return fmt.Errorf("release the probe of %s: %w", address, closeErr)
-		}
-
-		return nil
-	}
-
+	_, err := portprobe.Probe(ctx, host, port)
 	if !errors.Is(err, syscall.EADDRINUSE) {
-		return fmt.Errorf("listen on %s: %w", address, err)
+		return err //nolint:wrapcheck // the probe's error names the address
 	}
+
+	address := net.JoinHostPort(host, strconv.Itoa(port))
 
 	holder, found := portHolder(os.DirFS(procRoot), port)
 	if !found {

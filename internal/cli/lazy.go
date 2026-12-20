@@ -9,6 +9,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/clock"
 	"github.com/stubbedev/laraveld/internal/devconfig"
 	"github.com/stubbedev/laraveld/internal/lazy"
+	"github.com/stubbedev/laraveld/internal/portprobe"
 	"github.com/stubbedev/laraveld/internal/rundir"
 	"github.com/stubbedev/laraveld/internal/serve"
 	"github.com/stubbedev/laraveld/internal/stack"
@@ -55,7 +56,7 @@ func (l listening) runLazily(
 ) error {
 	out := outputs(l.state.Name)
 
-	port, err := lazy.FreePort(ctx, serve.DefaultHost)
+	port, err := portprobe.Probe(ctx, serve.DefaultHost, portprobe.AnyPort)
 	if err != nil {
 		return fmt.Errorf("%s: pick the port of the lazy server: %w", l.state.Name, err)
 	}

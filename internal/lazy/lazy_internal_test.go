@@ -7,13 +7,11 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stubbedev/laraveld/internal/clock/clocktest"
-	"github.com/stubbedev/laraveld/internal/serve"
 	"github.com/stubbedev/laraveld/internal/stack"
 	"github.com/stubbedev/laraveld/internal/testnet"
 	"github.com/stubbedev/laraveld/internal/testwait"
@@ -455,20 +453,4 @@ func send[T any](t *testing.T, values chan<- T, value T) {
 	case <-time.After(testwait.Timeout):
 		t.Fatalf("nothing received %v within %v", value, testwait.Timeout)
 	}
-}
-
-func TestFreePortIsFree(t *testing.T) {
-	t.Parallel()
-
-	port, err := FreePort(t.Context(), serve.DefaultHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	listener, err := Listen(t.Context(), net.JoinHostPort(serve.DefaultHost, strconv.Itoa(port)))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	_ = listener.Close()
 }
