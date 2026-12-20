@@ -304,16 +304,19 @@ func TestBrowserOpenWaitsUntilThePartAcceptsConnections(t *testing.T) {
 	_, port := testnet.Listen(t)
 
 	starting := listeningPart(port)
-	rig := startOpen(t, clock.System{}, starting, openedFine)
+	clk := clocktest.New(time.Unix(0, 0))
+	rig := startOpen(t, clk, starting, openedFine)
 
-	select {
-	case address := <-rig.opened:
-		t.Fatalf("opened %s while the part was starting", address)
-	case <-time.After(3 * waitEvery):
+	clk.Next(t, openTimeout)
+	poll := clk.Next(t, waitEvery)
+
+	if len(rig.opened) != 0 {
+		t.Fatalf("opened %s while the part was starting", <-rig.opened)
 	}
 
 	running := starting.Start(1)
 	rig.part.Store(&running)
+	poll.Fire()
 
 	if got := rig.awaitOpened(t); got != starting.URL {
 		t.Fatalf("opened %q, want %q", got, starting.URL)
