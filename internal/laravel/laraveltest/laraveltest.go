@@ -15,9 +15,13 @@ import (
 	"github.com/stubbedev/laraveld/internal/testfs"
 )
 
+// VendorDir is the vendor directory of composer's default layout, which
+// InstalledPackages installs into.
+const VendorDir = "vendor"
+
 const (
 	artisanScript     = "<?php\n"
-	composerDir       = "vendor/composer/"
+	composerDir       = VendorDir + "/composer/"
 	emptyArrayScript  = "<?php\n\nreturn array();\n"
 	autoloadRealClass = "<?php\n\nclass ComposerAutoloaderInitLaraveldTest\n{\n}\n"
 	providerPrefix    = `LaraveldTest\`
@@ -75,11 +79,21 @@ func New(t *testing.T, root string, opts laravel.Options) *laravel.Project {
 	return project
 }
 
-// FrameworkConfig is PackageConfig of laravel/framework (11+).
+// FrameworkConfig is PackageConfig of laravel/framework (11+), with the
+// framework InstalledPackages alone.
 func FrameworkConfig(t *testing.T, names ...string) Files {
 	t.Helper()
 
-	return PackageConfig(t, laravel.FrameworkPackage, names...)
+	files := PackageConfig(t, laravel.FrameworkPackage, names...)
+	maps.Copy(files, InstalledPackages(t, Framework()))
+
+	return files
+}
+
+// Framework is laravel/framework as a Package: Laravel registers the
+// framework's providers itself, so it has none for discovery.
+func Framework() Package {
+	return Package{Name: laravel.FrameworkPackage, Provider: ""}
 }
 
 // PackageConfig is the named config files (without .php) that the composer
@@ -105,7 +119,7 @@ func PackageConfig(t *testing.T, pkg string, names ...string) Files {
 
 // Package is a composer package installed in an app, which Laravel discovers
 // through the service provider ProviderClass(Name). Provider is that class's
-// PHP source after its namespace line.
+// PHP source after its namespace line, empty for a package with no provider.
 type Package struct {
 	Name     string
 	Provider string
@@ -136,10 +150,17 @@ func Installed(t *testing.T, pkgs ...string) Files {
 
 	packages := make([]Package, len(pkgs))
 	for i, pkg := range pkgs {
-		packages[i] = Package{Name: pkg, Provider: fmt.Sprintf(mergeConfigClass, path.Base(pkg), path.Base(pkg))}
+		packages[i] = ConfigMerging(pkg)
 	}
 
 	return InstalledPackages(t, packages...)
+}
+
+// ConfigMerging is the composer package pkg with a service provider that
+// merges the package's config/<name>.php under <name>, name being the last
+// segment of pkg.
+func ConfigMerging(pkg string) Package {
+	return Package{Name: pkg, Provider: fmt.Sprintf(mergeConfigClass, path.Base(pkg), path.Base(pkg))}
 }
 
 // InstalledPackages is the composer metadata of an app with pkgs installed:
@@ -162,13 +183,19 @@ func InstalledPackages(t *testing.T, pkgs ...Package) Files {
 	psr4.WriteString("<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n")
 
 	for _, pkg := range pkgs {
+		if pkg.Provider == "" {
+			packages = append(packages, installedPackage{Name: pkg.Name, InstallPath: "../" + pkg.Name, Extra: nil})
+
+			continue
+		}
+
 		packages = append(packages, installedPackage{
 			Name: pkg.Name, InstallPath: "../" + pkg.Name,
 			Extra: map[string]any{"laravel": map[string]any{"providers": []string{ProviderClass(pkg.Name)}}},
 		})
 		fmt.Fprintf(&psr4, "    '%s\\\\' => array($vendorDir . '/%s/%s'),\n",
 			strings.ReplaceAll(providerNamespace(pkg.Name), `\`, `\\`), pkg.Name, providerSourceDir)
-		files[path.Join("vendor", pkg.Name, providerSourceDir, providerClass+laravel.PHPExt)] =
+		files[path.Join(VendorDir, pkg.Name, providerSourceDir, providerClass+laravel.PHPExt)] =
 			"<?php\n\nnamespace " + providerNamespace(pkg.Name) + ";\n\n" + pkg.Provider
 	}
 

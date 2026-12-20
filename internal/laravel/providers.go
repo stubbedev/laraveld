@@ -56,6 +56,7 @@ type configMerge struct {
 
 type vendorPackages struct {
 	autoload   *composer.Autoload
+	framework  string
 	discovered []string
 }
 
@@ -73,17 +74,7 @@ type packageToolsPackage struct {
 	configs []string
 }
 
-func (p *Project) packageConfigMerges() ([]configMerge, error) {
-	manifest := p.Path(laravelVendorDir, composerVendorSubdir, installedManifest)
-	if !isFile(manifest) {
-		return nil, nil
-	}
-
-	vendor, err := p.vendorPackages(manifest)
-	if err != nil {
-		return nil, err
-	}
-
+func (p *Project) packageConfigMerges(vendor *vendorPackages) ([]configMerge, error) {
 	providers, err := p.providerClasses(vendor)
 	if err != nil {
 		return nil, err
@@ -111,25 +102,59 @@ func (p *Project) packageConfigMerges() ([]configMerge, error) {
 	}), nil
 }
 
-func (p *Project) vendorPackages(manifest string) (*vendorPackages, error) {
-	return loadCached(p.cache, manifest, func([]byte) (*vendorPackages, error) {
-		autoload, err := composer.Load(composer.OSHost(), p.root)
-		if err != nil {
-			return nil, fmt.Errorf("load the composer autoloader of %s: %w", p.root, err)
-		}
+func (p *Project) vendorPackages() (*vendorPackages, bool, error) {
+	composerManifest := p.Path(ComposerManifestFile)
+	if !isFile(composerManifest) {
+		return nil, false, nil
+	}
 
-		installed, err := composer.Installed(hostfs.OS(), autoload.VendorDir())
-		if err != nil {
-			return nil, fmt.Errorf("read the installed packages of %s: %w", p.root, err)
-		}
-
-		discovered, err := discoveredProviders(autoload.Extra(), installed)
-		if err != nil {
-			return nil, err
-		}
-
-		return &vendorPackages{autoload: autoload, discovered: discovered}, nil
+	layout, err := loadCached(p.cache, composerManifest, func([]byte) (composer.Layout, error) {
+		return composer.Locate(composer.OSHost(), p.root)
 	})
+	if err != nil {
+		return nil, false, fmt.Errorf("locate the composer vendor directory of %s: %w", p.root, err)
+	}
+
+	manifest := filepath.Join(layout.VendorDir, composerVendorSubdir, installedManifest)
+	if !isFile(manifest) {
+		return nil, false, nil
+	}
+
+	vendor, err := loadCached(
+		p.cache,
+		manifest,
+		func([]byte) (*vendorPackages, error) { return p.loadVendorPackages() },
+	)
+
+	return vendor, err == nil, err
+}
+
+func (p *Project) loadVendorPackages() (*vendorPackages, error) {
+	autoload, err := composer.Load(composer.OSHost(), p.root)
+	if err != nil {
+		return nil, fmt.Errorf("load the composer autoloader of %s: %w", p.root, err)
+	}
+
+	installed, err := composer.Installed(hostfs.OS(), autoload.VendorDir())
+	if err != nil {
+		return nil, fmt.Errorf("read the installed packages of %s: %w", p.root, err)
+	}
+
+	discovered, err := discoveredProviders(autoload.Extra(), installed)
+	if err != nil {
+		return nil, err
+	}
+
+	return &vendorPackages{autoload: autoload, framework: frameworkDir(installed), discovered: discovered}, nil
+}
+
+func frameworkDir(installed []composer.Package) string {
+	i := slices.IndexFunc(installed, func(pkg composer.Package) bool { return pkg.Name == FrameworkPackage })
+	if i < 0 {
+		return ""
+	}
+
+	return installed[i].Dir
 }
 
 func discoveredProviders(rootExtra json.RawMessage, installed []composer.Package) ([]string, error) {

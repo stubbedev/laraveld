@@ -2,8 +2,12 @@ package laravel_test
 
 import (
 	"maps"
+	"os"
+	"path"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
@@ -229,5 +233,45 @@ func TestConfigAProviderWritesIsUnknownBelowTheWrittenKey(t *testing.T) {
 		"web": map[string]any{laravel.DriverKey: "session"}, "acme": nil,
 	}) {
 		t.Errorf("auth.guards = %#v; want web as read and acme unknown", got.Value)
+	}
+}
+
+func TestConfigReadsTheFrameworkAndPackagesFromComposersVendorDir(t *testing.T) {
+	t.Parallel()
+
+	const vendorDir = "lib/deps"
+
+	installed := laraveltest.PackageConfig(t, laravel.FrameworkPackage, queueConfigName)
+	maps.Copy(installed, laraveltest.PackageConfig(t, laravel.HorizonPackage, horizonConfigName))
+	maps.Copy(installed, laraveltest.InstalledPackages(t,
+		laraveltest.Framework(), laraveltest.ConfigMerging(laravel.HorizonPackage)))
+
+	tree := laraveltest.Files{}
+	for name, src := range installed {
+		tree[path.Join(vendorDir, strings.TrimPrefix(name, laraveltest.VendorDir+"/"))] = src
+	}
+
+	tree[laravel.ComposerManifestFile] = `{"config": {"vendor-dir": "` + vendorDir + `"}}`
+
+	link := filepath.Join(t.TempDir(), "app")
+
+	err := os.Symlink(laraveltest.App(t, tree), link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proj := laraveltest.New(t, link, laravel.Options{EnvName: "", PHP: nil, Cache: nil, ProcessEnv: nil})
+
+	wantConfig(t, proj, map[string]any{queueDefault: databaseQueue, "horizon.path": horizonConfigName})
+
+	want := laravel.ConfigPaths{
+		Cache: "", App: laravel.AppConfigFile(horizonConfigName),
+		Framework: filepath.Join(vendorDir, laravel.FrameworkPackage, laravel.AppConfigFile(horizonConfigName)),
+		Packages:  []string{filepath.Join(vendorDir, laravel.HorizonPackage, laravel.AppConfigFile(horizonConfigName))},
+	}
+
+	paths, err := proj.ConfigLookupPaths(horizonConfigName)
+	if err != nil || !reflect.DeepEqual(paths, want) {
+		t.Errorf("ConfigLookupPaths(horizon) = %+v, %v; want %+v", paths, err, want)
 	}
 }

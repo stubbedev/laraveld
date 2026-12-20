@@ -28,14 +28,11 @@ const (
 	laravelVendorDir  = "vendor"
 )
 
-func vendorConfigDir(pkg string) string {
-	return filepath.Join(laravelVendorDir, pkg, laravelConfigDir)
-}
-
-// VendorConfigFile is the config file name that the installed composer
-// package pkg ships, relative to the app root.
+// VendorConfigFile is the config file name that the composer package pkg
+// ships, relative to the app root when composer installs it into the default
+// vendor directory.
 func VendorConfigFile(pkg, name string) string {
-	return filepath.Join(vendorConfigDir(pkg), name+PHPExt)
+	return filepath.Join(laravelVendorDir, pkg, laravelConfigDir, name+PHPExt)
 }
 
 // AppConfigFile is the app's own config file name, relative to its root.
@@ -90,8 +87,9 @@ type ConfigPaths struct {
 	Cache string
 	// App is the app's config/<name>.php.
 	App string
-	// Framework is laravel/framework's config/<name>.php below vendor, empty
-	// when the app turns off the framework merge.
+	// Framework is the installed laravel/framework's config/<name>.php,
+	// empty when the app turns off the framework merge or the framework is
+	// not installed.
 	Framework string
 	// Packages are the files service providers merge under the app's with
 	// mergeConfigFrom, in the order they merge.
@@ -388,13 +386,13 @@ func (layout *configLayout) paths(root, name string) ConfigPaths {
 	}
 
 	paths := ConfigPaths{Cache: "", App: AppConfigFile(name), Framework: "", Packages: nil}
-	if layout.merge {
-		paths.Framework = VendorConfigFile(FrameworkPackage, name)
+	if layout.frameworkDir != "" {
+		paths.Framework = relativeTo(layout.composerDir, layout.frameworkConfigFile(name))
 	}
 
 	for _, merge := range layout.packages {
 		if top, _, _ := strings.Cut(merge.key, configKeySep); top == name && merge.path != "" {
-			paths.Packages = append(paths.Packages, relativeTo(root, merge.path))
+			paths.Packages = append(paths.Packages, relativeTo(layout.composerDir, merge.path))
 		}
 	}
 

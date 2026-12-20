@@ -22,8 +22,11 @@ func horizonApp(t *testing.T, files laraveltest.Files) *laravel.Project {
 	t.Helper()
 
 	tree := laraveltest.PackageConfig(t, laravel.HorizonPackage, horizonConfigName)
-	maps.Copy(tree, laraveltest.Installed(t, laravel.HorizonPackage))
-	maps.Copy(tree, laraveltest.FrameworkConfig(t, queueConfigName))
+	maps.Copy(tree, laraveltest.PackageConfig(t, laravel.FrameworkPackage, queueConfigName))
+	maps.Copy(
+		tree,
+		laraveltest.InstalledPackages(t, laraveltest.Framework(), laraveltest.ConfigMerging(laravel.HorizonPackage)),
+	)
 	maps.Copy(tree, files)
 
 	return laraveltest.Project(t, tree)

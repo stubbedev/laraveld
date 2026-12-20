@@ -43,6 +43,8 @@ type configLayout struct {
 	merge          bool
 	hasConfigDir   bool
 	appFiles       []configFile
+	composerDir    string
+	frameworkDir   string
 	frameworkNames []string
 	packages       []configMerge
 }
@@ -50,7 +52,7 @@ type configLayout struct {
 func (p *Project) loadConfigLayout() (*configLayout, error) {
 	layout := &configLayout{
 		cache: "", cached: nil, merge: true, hasConfigDir: false,
-		appFiles: nil, frameworkNames: nil, packages: nil,
+		appFiles: nil, composerDir: "", frameworkDir: "", frameworkNames: nil, packages: nil,
 	}
 
 	cache, cached := p.cachedConfigFile()
@@ -91,14 +93,31 @@ func (p *Project) loadSourceLayout(layout *configLayout) (*configLayout, error) 
 		layout.hasConfigDir = true
 	}
 
-	if merge {
-		layout.frameworkNames, err = p.frameworkConfigNames()
+	return p.withVendorConfig(layout)
+}
+
+func (p *Project) withVendorConfig(layout *configLayout) (*configLayout, error) {
+	vendor, installed, err := p.vendorPackages()
+	if err != nil {
+		return nil, err
+	}
+
+	if !installed {
+		return layout, nil
+	}
+
+	layout.composerDir = vendor.autoload.Dir()
+
+	if layout.merge && vendor.framework != "" {
+		layout.frameworkDir = vendor.framework
+
+		layout.frameworkNames, err = frameworkConfigNames(layout.frameworkConfigDir())
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	layout.packages, err = p.packageConfigMerges()
+	layout.packages, err = p.packageConfigMerges(vendor)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +248,7 @@ func (p *Project) loadConfiguration(layout *configLayout, name string) (any, boo
 	if hasBase {
 		var err error
 
-		base, err = p.evalFile(p.Path(VendorConfigFile(FrameworkPackage, name)))
+		base, err = p.evalFile(layout.frameworkConfigFile(name))
 		if err != nil {
 			return nil, false, err
 		}
@@ -386,8 +405,16 @@ func (p *Project) appConfigFiles() ([]configFile, error) {
 	return files, nil
 }
 
-func (p *Project) frameworkConfigNames() ([]string, error) {
-	entries, err := os.ReadDir(p.Path(vendorConfigDir(FrameworkPackage)))
+func (layout *configLayout) frameworkConfigDir() string {
+	return filepath.Join(layout.frameworkDir, laravelConfigDir)
+}
+
+func (layout *configLayout) frameworkConfigFile(name string) string {
+	return filepath.Join(layout.frameworkConfigDir(), name+PHPExt)
+}
+
+func frameworkConfigNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

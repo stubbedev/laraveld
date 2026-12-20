@@ -37,7 +37,7 @@ const missingConfigName = "missing"
 func TestConfigValueOfAMissingFileNamesTheAppAndFrameworkPaths(t *testing.T) {
 	t.Parallel()
 
-	note := missingConfigNote(t, testProject(t, t.TempDir()), missingConfigName+".key")
+	note := missingConfigNote(t, laraveltest.Project(t, laraveltest.FrameworkConfig(t)), missingConfigName+".key")
 
 	for _, path := range []string{
 		laravel.AppConfigFile(missingConfigName), laravel.VendorConfigFile(laravel.FrameworkPackage, missingConfigName),
@@ -51,7 +51,8 @@ func TestConfigValueOfAMissingFileNamesTheAppAndFrameworkPaths(t *testing.T) {
 func TestConfigValueOfAMissingPackageConfigNamesThePackagePath(t *testing.T) {
 	t.Parallel()
 
-	proj := laraveltest.Project(t, laraveltest.Installed(t, laravel.HorizonPackage))
+	proj := laraveltest.Project(t, laraveltest.InstalledPackages(t,
+		laraveltest.Framework(), laraveltest.ConfigMerging(laravel.HorizonPackage)))
 	note := missingConfigNote(t, proj, "horizon.defaults")
 
 	for _, path := range []string{
@@ -67,11 +68,11 @@ func TestConfigValueOfAMissingPackageConfigNamesThePackagePath(t *testing.T) {
 func TestConfigValueOfAMissingFileWithoutFrameworkMergeNamesOnlyTheAppPath(t *testing.T) {
 	t.Parallel()
 
-	proj := laraveltest.Project(t, laraveltest.Files{
-		laravel.BootstrapAppFile: `<?php return Application::configure(basePath: dirname(__DIR__))
+	files := laraveltest.FrameworkConfig(t)
+	files[laravel.BootstrapAppFile] = `<?php return Application::configure(basePath: dirname(__DIR__))
     ->create()
-    ->dontMergeFrameworkConfiguration();`,
-	})
+    ->dontMergeFrameworkConfiguration();`
+	proj := laraveltest.Project(t, files)
 
 	note := missingConfigNote(t, proj, missingConfigName+".key")
 
