@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 )
 
@@ -13,17 +14,23 @@ type cacheEntry struct {
 	val     any
 }
 
-// Cache maps an absolute file path to its last parse result, so Projects built
-// per call skip re-parsing unchanged files. Keyed by absolute path, so roots
-// never collide. Safe for concurrent use.
+type cacheKey struct {
+	path   string
+	result reflect.Type
+}
+
+// Cache maps an absolute file path and the type it is read into to its last
+// parse result, so Projects built per call skip re-parsing unchanged files and
+// a file read two ways keeps both. Keyed by absolute path, so roots never
+// collide. Safe for concurrent use.
 type Cache struct {
 	mu      sync.RWMutex
-	entries map[string]cacheEntry
+	entries map[cacheKey]cacheEntry
 }
 
 // NewCache returns an empty Cache.
 func NewCache() *Cache {
-	return &Cache{mu: sync.RWMutex{}, entries: map[string]cacheEntry{}}
+	return &Cache{mu: sync.RWMutex{}, entries: map[cacheKey]cacheEntry{}}
 }
 
 // loadCached returns parse(file) for the absolute path, reusing a cached result
@@ -38,10 +45,11 @@ func loadCached[T any](cache *Cache, path string, parse func([]byte) (T, error))
 	}
 
 	modNano, size := info.ModTime().UnixNano(), info.Size()
+	key := cacheKey{path: path, result: reflect.TypeFor[T]()}
 
 	cache.mu.RLock()
 
-	entry, cached := cache.entries[path]
+	entry, cached := cache.entries[key]
 
 	cache.mu.RUnlock()
 
@@ -62,7 +70,7 @@ func loadCached[T any](cache *Cache, path string, parse func([]byte) (T, error))
 	}
 
 	cache.mu.Lock()
-	cache.entries[path] = cacheEntry{modNano: modNano, size: size, val: val}
+	cache.entries[key] = cacheEntry{modNano: modNano, size: size, val: val}
 	cache.mu.Unlock()
 
 	return val, nil
