@@ -95,7 +95,7 @@ All tools are exposed up front. Works on any Laravel app:
 - `dev_status`: what `laraveld up`, `serve`, `queue`, `ws` or `run` runs for the app: each part's state (`starting`, `running`, `backoff`, `gave_up`, `stopped`), pid, port and URL, restarts and reloads with the last reason of each, and for queue groups the connection, `scaling`, the workers and, when autoscaled, pending, reserved and delayed jobs (absent for a fixed group), with `probe_error` when the last read of the backlog failed; a group on a failover connection runs as one part per connection it lists. With nothing running: `{"running": false}` and the command that starts it.
 - `dev_restart`: restart parts by name (every part without `names`) and wait until they run again: a process restarts, a queue group drains its workers, a server `serve` does not run itself is reloaded.
 - `routes`: `php artisan route:list`, filterable.
-- `config`: read any `config/*.php` value by dotted key (native AST parse, env-resolved, **secrets redacted**); falls back to PHP when a config uses array spreads or dynamic code so nothing is omitted; omit the key to list config files.
+- `config`: read any `config/*.php` value by dotted key (read as Laravel loads it, env-resolved, **secrets redacted**); falls back to PHP for values that depend on code only PHP runs; omit the key to list config files.
 - `absolute_url`: build a URL from `APP_URL` (path or named route).
 - `artisan`: run allowlisted **read-only** artisan commands (`about`, `db:show`, `migrate:status`, `queue:failed`, `schedule:list`, `event:list`, and more).
 - `docs_search`: search version-matched Laravel-ecosystem docs.
@@ -108,11 +108,14 @@ Requires Laravel Telescope (degrades gracefully when absent):
   `request_id`, and `id` (single entry).
 - `telescope_prune`: delete old Telescope entries (`hours`, default 24).
 
-### PHP syntax support
+### How config and models are read
 
-`config/*.php` and model files are parsed with a PHP 8.1 grammar (the newest
-[php-parser](https://github.com/VKCOM/php-parser) implements). Files using
-later syntax, such as DNF types, typed class constants, property hooks,
-asymmetric visibility or the 8.5 pipe operator, still work: a config that
-can't be read statically is resolved through PHP instead, and an affected model
-is listed with `partial: true`.
+Config is resolved the way Laravel loads it, without running PHP: the cached
+`bootstrap/cache/config.php` (or `APP_CONFIG_CACHE`) when it exists, otherwise
+the framework's defaults merged with the app's `config/*.php`, and the configs
+that discovered packages and `bootstrap/providers.php` merge with
+`mergeConfigFrom` (including `spatie/laravel-package-tools` packages).
+`config/*.php` and model files are parsed with
+[phpkit](https://github.com/stubbedev/phpkit), which reads current PHP syntax.
+A value that depends on code only PHP runs, such as a method call or a key a
+service provider writes, is resolved through PHP instead.

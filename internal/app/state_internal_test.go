@@ -96,7 +96,7 @@ const (
 )
 
 func testConfigFile(name string) string {
-	return laravel.ConfigFilePaths(name).App
+	return laravel.AppConfigFile(name)
 }
 
 func createJobsTable(table string) []string {

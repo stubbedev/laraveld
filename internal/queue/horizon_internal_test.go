@@ -110,6 +110,7 @@ func TestWithHorizonGroupsNamesTheFilesTheyCameFrom(t *testing.T) {
 
 	packageFile := laravel.VendorConfigFile(laravel.HorizonPackage, horizonConfigName)
 	packageConfig := laraveltest.PackageConfig(t, laravel.HorizonPackage, horizonConfigName)
+	maps.Copy(packageConfig, laraveltest.Installed(t, laravel.HorizonPackage))
 
 	cases := map[string]struct {
 		horizonPHP string

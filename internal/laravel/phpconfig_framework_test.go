@@ -69,7 +69,7 @@ func TestConfigSkeletonReadsFrameworkConfig(t *testing.T) {
 	})
 
 	files, err := proj.ConfigFiles()
-	if err != nil || !reflect.DeepEqual(files, []string{"app", queueConfigName}) {
+	if err != nil || !reflect.DeepEqual(files, []string{appConfigName, queueConfigName}) {
 		t.Errorf("ConfigFiles() = %v, %v; want [app queue]", files, err)
 	}
 }
@@ -111,10 +111,12 @@ func TestConfigUnmergeableAppOptionIsLossy(t *testing.T) {
 	proj := skeleton(t, laraveltest.Files{queueConfigFile: `<?php return ['connections' => 'none'];`})
 
 	got, err := proj.Config("queue.connections")
-	if err != nil || !got.Found || !got.Lossy || got.Value != "none" {
-		t.Errorf("queue.connections = %#v found=%v lossy=%v err=%v; want the app value, lossy",
+	if err != nil || got.Found || !got.Lossy {
+		t.Errorf("queue.connections = %#v found=%v lossy=%v err=%v; want unknown, as array_merge throws on a string",
 			got.Value, got.Found, got.Lossy, err)
 	}
+
+	wantConfig(t, proj, map[string]any{queueDefault: databaseQueue})
 }
 
 func TestConfigWithoutAnyFileIsNotExist(t *testing.T) {
@@ -156,7 +158,7 @@ func TestConfigHonoursDontMergeFrameworkConfiguration(t *testing.T) {
 			}
 
 			files, err := proj.ConfigFiles()
-			if err != nil || !reflect.DeepEqual(files, []string{"app"}) {
+			if err != nil || !reflect.DeepEqual(files, []string{appConfigName}) {
 				t.Errorf("ConfigFiles() = %v, %v; want [app]", files, err)
 			}
 		})
@@ -196,7 +198,7 @@ return Application::configure(basePath: dirname(__DIR__))
 	wantConfig(t, proj, map[string]any{queueDefault: databaseQueue})
 }
 
-func TestConfigPartlyParsedBootstrapMakesFrameworkValuesLossy(t *testing.T) {
+func TestConfigReadsABootstrapInPHP85Syntax(t *testing.T) {
 	t.Parallel()
 
 	proj := skeleton(t, laraveltest.Files{
@@ -204,11 +206,7 @@ func TestConfigPartlyParsedBootstrapMakesFrameworkValuesLossy(t *testing.T) {
 		queueConfigFile:          `<?php return ['default' => 'sync'];`,
 	})
 
-	got, err := proj.Config(queueDefault)
-	if err != nil || !got.Found || !got.Lossy || got.Value != syncQueue {
-		t.Errorf("queue.default = %#v found=%v lossy=%v err=%v; want sync, lossy",
-			got.Value, got.Found, got.Lossy, err)
-	}
+	wantConfig(t, proj, map[string]any{queueDefault: syncQueue, failedTableKey: failedJobsTable})
 }
 
 func TestConfigReadsNestedConfigFiles(t *testing.T) {
@@ -276,24 +274,28 @@ func TestConfigFrameworkFileReplacesNestedFilesWithoutAppFile(t *testing.T) {
 	}
 }
 
-func TestConfigIntegerKeysInMergedArraysAreLossy(t *testing.T) {
+func TestConfigRenumbersIntegerKeysAsArrayMergeDoes(t *testing.T) {
 	t.Parallel()
 
 	proj := skeleton(t, laraveltest.Files{
 		queueConfigFile: `<?php return ['default' => 'sync', 'connections' => ['sync' => ['driver' => 'sync'], 7 => 'x']];`,
 	})
 
-	got, err := proj.Config("queue.connections")
-	if err != nil || !got.Found || !got.Lossy {
-		t.Errorf("queue.connections found=%v lossy=%v err=%v; want lossy, array_merge renumbers integer keys",
-			got.Found, got.Lossy, err)
+	wantConfig(t, proj, map[string]any{"queue.connections.0": "x", "queue.connections.sync": syncConnection()})
+
+	got, err := proj.Config("queue.connections.7")
+	if err != nil || got.Found {
+		t.Errorf("queue.connections.7 = %#v, %v; want unset, array_merge renumbers it to 0", got.Value, err)
 	}
 }
 
 func TestConfigLookupPathsFollowTheFrameworkMerge(t *testing.T) {
 	t.Parallel()
 
-	both := laravel.ConfigFilePaths(queueConfigName)
+	both := laravel.ConfigPaths{
+		Cache: "", App: laravel.AppConfigFile(queueConfigName),
+		Framework: laravel.VendorConfigFile(laravel.FrameworkPackage, queueConfigName), Packages: nil,
+	}
 	cases := map[string]struct {
 		files laraveltest.Files
 		want  laravel.ConfigPaths
@@ -301,7 +303,7 @@ func TestConfigLookupPathsFollowTheFrameworkMerge(t *testing.T) {
 		"merged": {files: laraveltest.Files{}, want: both},
 		"opted out": {
 			files: laraveltest.Files{laravel.BootstrapAppFile: createApp + "->dontMergeFrameworkConfiguration();"},
-			want:  laravel.ConfigPaths{App: both.App, Framework: "", Package: ""},
+			want:  laravel.ConfigPaths{Cache: "", App: both.App, Framework: "", Packages: nil},
 		},
 	}
 
@@ -310,7 +312,7 @@ func TestConfigLookupPathsFollowTheFrameworkMerge(t *testing.T) {
 			t.Parallel()
 
 			got, err := skeleton(t, testCase.files).ConfigLookupPaths(queueConfigName)
-			if err != nil || got != testCase.want {
+			if err != nil || !reflect.DeepEqual(got, testCase.want) {
 				t.Errorf("ConfigLookupPaths(queue) = %+v, %v; want %+v", got, err, testCase.want)
 			}
 		})

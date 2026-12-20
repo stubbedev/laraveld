@@ -131,7 +131,7 @@ type composerManifest struct {
 // psr4Map reads composer.json's PSR-4 autoload prefixes (both autoload and
 // autoload-dev) into namespace-prefix → relative dirs. Empty on any error.
 func psr4Map(p *laravel.Project) map[string]psr4Dirs {
-	raw, err := os.ReadFile(p.Path("composer.json"))
+	raw, err := os.ReadFile(p.Path(laravel.ComposerManifestFile))
 	if err != nil {
 		return nil
 	}
@@ -298,10 +298,10 @@ func configListing(ctx context.Context, proj *laravel.Project, note string) tool
 	return jsonResult(ctx, map[string]any{"config_files": files, keyNote: note})
 }
 
-// resolveLossyConfig re-resolves a key through PHP when static eval skipped
-// dynamic constructs (array spreads, etc.), rather than returning a partial
-// answer. When PHP can't run, the static value is still the best answer
-// available, returned with a note saying so.
+// resolveLossyConfig re-resolves a key through PHP when its static value
+// depends on code only PHP runs, rather than returning a partial answer. When
+// PHP can't run, the static value is still the best answer available,
+// returned with a note saying so.
 func resolveLossyConfig(
 	ctx context.Context,
 	proj *laravel.Project,
@@ -317,12 +317,14 @@ func resolveLossyConfig(
 		return viaPHP, ""
 	}
 
+	paths, pathsErr := proj.ConfigLookupPaths(configFileOf(key))
+
 	return static, fmt.Sprintf(
-		"Read statically: %s uses dynamic constructs or PHP syntax newer than 8.1, "+
-			"so parts of this value may be missing. PHP could not resolve it (%v); "+
+		"Read statically: part of this value comes from code only PHP runs (a method call, a class constant, …) "+
+			"in %s, so it may be incomplete. PHP could not resolve it (%v); "+
 			"make sure `php` runs in the app ("+devconfig.PHPEnv+") for the exact value.",
-		laravel.ConfigFilePaths(configFileOf(key)).App,
-		phpErr,
+		strings.Join(paths.Files(), ", "),
+		errors.Join(phpErr, pathsErr),
 	)
 }
 

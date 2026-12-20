@@ -39,8 +39,9 @@ func TestConfigValueOfAMissingFileNamesTheAppAndFrameworkPaths(t *testing.T) {
 
 	note := missingConfigNote(t, testProject(t, t.TempDir()), missingConfigName+".key")
 
-	paths := laravel.ConfigFilePaths(missingConfigName)
-	for _, path := range []string{paths.App, paths.Framework} {
+	for _, path := range []string{
+		laravel.AppConfigFile(missingConfigName), laravel.VendorConfigFile(laravel.FrameworkPackage, missingConfigName),
+	} {
 		if !strings.Contains(note, path) {
 			t.Errorf("note = %q, want it to name %s", note, path)
 		}
@@ -50,9 +51,13 @@ func TestConfigValueOfAMissingFileNamesTheAppAndFrameworkPaths(t *testing.T) {
 func TestConfigValueOfAMissingPackageConfigNamesThePackagePath(t *testing.T) {
 	t.Parallel()
 
-	note := missingConfigNote(t, testProject(t, t.TempDir()), "horizon.defaults")
+	proj := laraveltest.Project(t, laraveltest.Installed(t, laravel.HorizonPackage))
+	note := missingConfigNote(t, proj, "horizon.defaults")
 
-	for _, path := range laravel.ConfigFilePaths("horizon").Files() {
+	for _, path := range []string{
+		laravel.AppConfigFile("horizon"), laravel.VendorConfigFile(laravel.FrameworkPackage, "horizon"),
+		laravel.VendorConfigFile(laravel.HorizonPackage, "horizon"),
+	} {
 		if !strings.Contains(note, path) {
 			t.Errorf("note = %q, want it to name %s", note, path)
 		}
@@ -70,12 +75,13 @@ func TestConfigValueOfAMissingFileWithoutFrameworkMergeNamesOnlyTheAppPath(t *te
 
 	note := missingConfigNote(t, proj, missingConfigName+".key")
 
-	paths := laravel.ConfigFilePaths(missingConfigName)
-	if !strings.Contains(note, paths.App) {
-		t.Errorf("note = %q, want it to name %s", note, paths.App)
+	appFile := laravel.AppConfigFile(missingConfigName)
+	if !strings.Contains(note, appFile) {
+		t.Errorf("note = %q, want it to name %s", note, appFile)
 	}
 
-	if strings.Contains(note, paths.Framework) {
-		t.Errorf("note = %q names %s, which an app without the framework merge never reads", note, paths.Framework)
+	frameworkFile := laravel.VendorConfigFile(laravel.FrameworkPackage, missingConfigName)
+	if strings.Contains(note, frameworkFile) {
+		t.Errorf("note = %q names %s, which an app without the framework merge never reads", note, frameworkFile)
 	}
 }

@@ -107,15 +107,24 @@ func TestEvalLossyDetection(t *testing.T) {
 	dir := t.TempDir()
 	testfs.Mkdir(t, filepath.Join(dir, "config"))
 	testfs.Write(t, filepath.Join(dir, "config", "static.php"), `<?php return ['a' => 1, 'b' => 2];`)
-	testfs.Write(t, filepath.Join(dir, "config", "dynamic.php"), `<?php $extra = []; return ['a' => 1, ...$extra];`)
+	testfs.Write(
+		t,
+		filepath.Join(dir, "config", "spread.php"),
+		`<?php $extra = ['b' => 2]; return ['a' => 1, ...$extra];`,
+	)
+	testfs.Write(t, filepath.Join(dir, "config", "dynamic.php"), `<?php return ['a' => 1, ...Extra::options()];`)
 	proj := testProject(t, dir)
 
-	if cv, _ := proj.Config("static.a"); cv.Lossy {
-		t.Error("static config should not be lossy")
+	for _, key := range []string{"static.a", "spread.a", "spread.b", "dynamic.a"} {
+		if cv, _ := proj.Config(key); !cv.Found || cv.Lossy {
+			t.Errorf("%s: found=%v lossy=%v; want found exactly", key, cv.Found, cv.Lossy)
+		}
 	}
 
-	if cv, _ := proj.Config("dynamic.a"); !cv.Lossy {
-		t.Error("config with a spread must be flagged lossy (so the PHP fallback runs)")
+	for _, key := range []string{"dynamic", "dynamic.b"} {
+		if cv, _ := proj.Config(key); !cv.Lossy {
+			t.Errorf("%s: lossy=false; want lossy, a spread of a method call may set any key", key)
+		}
 	}
 }
 
@@ -246,13 +255,21 @@ func TestConfigUnknownExpressionIsLossy(t *testing.T) {
 		`<?php return ['tz' => Carbon::now()->timezoneName, 'b' => 'c'];`,
 	)
 
-	cv, err := testProject(t, dir).Config("app.b")
-	if err != nil {
-		t.Fatal(err)
+	proj := testProject(t, dir)
+
+	tz, err := proj.Config("app.tz")
+	if err != nil || tz.Found || !tz.Lossy {
+		t.Errorf("app.tz found=%v lossy=%v err=%v; want lossy and unknown, a method call", tz.Found, tz.Lossy, err)
 	}
 
-	if !cv.Lossy {
-		t.Error("Lossy = false for a method call, want true")
+	b, err := proj.Config("app.b")
+	if err != nil || !b.Found || b.Lossy || b.Value != "c" {
+		t.Errorf("app.b = %#v found=%v lossy=%v err=%v; want c, exactly", b.Value, b.Found, b.Lossy, err)
+	}
+
+	whole, err := proj.Config("app")
+	if err != nil || !whole.Lossy {
+		t.Errorf("app lossy=%v err=%v; want lossy, it holds app.tz", whole.Lossy, err)
 	}
 }
 
@@ -270,6 +287,10 @@ func TestStrSlug(t *testing.T) {
 		{in: "user@host!", sep: "-", want: "user-at-host", ok: true},
 		{in: "--Edge--", sep: "-", want: "edge", ok: true},
 		{in: "Café", sep: "-", want: "", ok: false},
+		{in: "Hello  World--Foo_bar @ Home!", sep: "-", want: "hello-world-foo-bar-at-home", ok: true},
+		{in: "Hello  World--Foo_bar @ Home!", sep: "_", want: "hello_world_foo_bar_at_home", ok: true},
+		{in: " -Our_App- ", sep: "-", want: "our-app", ok: true},
+		{in: "a.b c", sep: ".", want: "a.b.c", ok: true},
 	}
 	for _, test := range tests {
 		got, ok := strSlug(test.in, test.sep)

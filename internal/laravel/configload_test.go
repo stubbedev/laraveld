@@ -1,0 +1,233 @@
+package laravel_test
+
+import (
+	"maps"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/stubbedev/laraveld/internal/laravel"
+	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
+)
+
+const (
+	appConfigName     = "app"
+	cachedName        = "Cached"
+	widgetsConfigName = "widgets"
+	cachedConfig      = `<?php return ['app' => ['name' => '` + cachedName + `'], 'cache' => ['default' => 'redis']];`
+	sourceAppConfig   = `<?php return ['name' => env('APP_NAME', 'Source')];`
+	acmePackage       = "acme/widgets"
+	toolsPackage      = "spatie/laravel-tools"
+)
+
+func TestConfigReadsTheCachedConfigInsteadOfTheSources(t *testing.T) {
+	t.Parallel()
+
+	proj := skeleton(t, laraveltest.Files{
+		laravel.ConfigCacheFile:              cachedConfig,
+		laravel.AppConfigFile(appConfigName): sourceAppConfig,
+		laravel.AppConfigFile("extra"):       `<?php return ['only' => 'in the sources'];`,
+		laravel.DotEnv:                       "APP_NAME=FromEnv\n",
+	})
+
+	wantConfig(t, proj, map[string]any{"app.name": cachedName, "cache.default": redisConnection})
+
+	got, err := proj.Config("extra.only")
+	if err == nil || got.Found {
+		t.Errorf("extra.only = %#v, %v; want missing, the cached config replaces every source", got.Value, err)
+	}
+
+	files, err := proj.ConfigFiles()
+	if err != nil || !slices.Equal(files, []string{appConfigName, "cache"}) {
+		t.Errorf("ConfigFiles() = %v, %v; want the cached names [app cache]", files, err)
+	}
+
+	paths, err := proj.ConfigLookupPaths(appConfigName)
+	if err != nil || !slices.Equal(paths.Files(), []string{laravel.ConfigCacheFile}) {
+		t.Errorf("ConfigLookupPaths(app).Files() = %v, %v; want [%s]", paths.Files(), err, laravel.ConfigCacheFile)
+	}
+}
+
+func TestConfigFindsTheCachedConfigWhereAppConfigCacheSays(t *testing.T) {
+	t.Parallel()
+
+	const relocated = "storage/config.php"
+
+	cases := []struct {
+		name    string
+		dotEnv  string
+		process map[string]string
+		want    string
+	}{
+		{
+			name: "process environment", dotEnv: "",
+			process: map[string]string{laravel.ConfigCacheEnv: relocated}, want: cachedName,
+		},
+		{name: ".env", dotEnv: laravel.ConfigCacheEnv + "=" + relocated + "\n", process: nil, want: cachedName},
+		{
+			name: "elsewhere", dotEnv: laravel.ConfigCacheEnv + "=storage/missing.php\n",
+			process: nil, want: "Source",
+		},
+	}
+
+	for _, test := range cases {
+		root := laraveltest.App(t, laraveltest.Files{
+			relocated:                            cachedConfig,
+			laravel.AppConfigFile(appConfigName): sourceAppConfig,
+			laravel.DotEnv:                       test.dotEnv,
+		})
+		proj := laraveltest.New(t, root, laravel.Options{
+			EnvName: "", PHP: nil, Cache: nil,
+			ProcessEnv: func(key string) (string, bool) {
+				value, set := test.process[key]
+
+				return value, set
+			},
+		})
+
+		got, err := proj.Config("app.name")
+		if err != nil || got.Value != test.want {
+			t.Errorf("%s: app.name = %#v, %v; want %s", test.name, got.Value, err, test.want)
+		}
+	}
+}
+
+func discoveryApp(t *testing.T, files laraveltest.Files) *laravel.Project {
+	t.Helper()
+
+	tree := laraveltest.Installed(t, acmePackage, laravel.HorizonPackage)
+	tree[laravel.VendorConfigFile(acmePackage, widgetsConfigName)] = `<?php return ['size' => 3];`
+	tree[laravel.AppConfigFile(appConfigName)] = sourceAppConfig
+	maps.Copy(tree, laraveltest.PackageConfig(t, laravel.HorizonPackage, horizonConfigName))
+	maps.Copy(tree, files)
+
+	return laraveltest.Project(t, tree)
+}
+
+func TestConfigFollowsLaravelsPackageDiscovery(t *testing.T) {
+	t.Parallel()
+
+	packagesManifest := `<?php return ['` + acmePackage + `' => ['providers' => ['` +
+		laraveltest.ProviderClass(acmePackage) + `']]];`
+
+	cases := []struct {
+		name  string
+		files laraveltest.Files
+		want  []string
+	}{
+		{
+			name:  "every installed package",
+			files: nil,
+			want:  []string{appConfigName, horizonConfigName, widgetsConfigName},
+		},
+		{
+			name: "dont-discover in composer.json",
+			files: laraveltest.Files{
+				laravel.ComposerManifestFile: `{"extra": {"laravel": {"dont-discover": ["` + acmePackage + `"]}}}`,
+			},
+			want: []string{appConfigName, horizonConfigName},
+		},
+		{
+			name:  "dont-discover everything",
+			files: laraveltest.Files{laravel.ComposerManifestFile: `{"extra": {"laravel": {"dont-discover": ["*"]}}}`},
+			want:  []string{appConfigName},
+		},
+		{
+			name:  "the cached package manifest",
+			files: laraveltest.Files{laravel.PackagesCacheFile: packagesManifest},
+			want:  []string{appConfigName, widgetsConfigName},
+		},
+		{
+			name: "an app provider",
+			files: laraveltest.Files{
+				laravel.ComposerManifestFile:   `{"extra": {"laravel": {"dont-discover": ["*"]}}}`,
+				laravel.BootstrapProvidersFile: `<?php return [` + laraveltest.ProviderClass(acmePackage) + `::class];`,
+			},
+			want: []string{appConfigName, widgetsConfigName},
+		},
+	}
+
+	for _, test := range cases {
+		files, err := discoveryApp(t, test.files).ConfigFiles()
+		if err != nil || !slices.Equal(files, test.want) {
+			t.Errorf("%s: ConfigFiles() = %v, %v; want %v", test.name, files, err, test.want)
+		}
+	}
+}
+
+func packageToolsProvider(configure string) string {
+	return `use Spatie\LaravelPackageTools\Package;
+use Spatie\LaravelPackageTools\PackageServiceProvider;
+
+class ServiceProvider extends PackageServiceProvider
+{
+    public function configurePackage(Package $package): void
+    {
+        ` + configure + `
+    }
+}
+`
+}
+
+func TestConfigReadsPackageToolsConfigFiles(t *testing.T) {
+	t.Parallel()
+
+	tree := laraveltest.InstalledPackages(t,
+		laraveltest.Package{
+			Name: toolsPackage,
+			Provider: packageToolsProvider(
+				`$package->hasConfigFile('ignored')->name('laravel-tools'); $package->hasConfigFile();`,
+			),
+		},
+		laraveltest.Package{
+			Name:     acmePackage,
+			Provider: packageToolsProvider(`$package->name('acme')->hasConfigFile(['acme', 'acme/extra', 'absent']);`),
+		},
+	)
+	tree[laravel.VendorConfigFile(toolsPackage, "tools")] = `<?php return ['enabled' => true];`
+	tree[laravel.VendorConfigFile(toolsPackage, "ignored")] = `<?php return ['read' => true];`
+	tree[laravel.VendorConfigFile(acmePackage, "acme")] = `<?php return ['size' => 1];`
+	tree[laravel.VendorConfigFile(acmePackage, "acme/extra")] = `<?php return ['depth' => 2];`
+
+	proj := laraveltest.Project(t, tree)
+	wantConfig(t, proj, map[string]any{"tools.enabled": true, "acme.size": int64(1), "acme.extra.depth": int64(2)})
+
+	files, err := proj.ConfigFiles()
+	if err != nil || !slices.Equal(files, []string{"acme", "tools"}) {
+		t.Errorf("ConfigFiles() = %v, %v; want [acme tools]: the last hasConfigFile wins and absent has no file",
+			files, err)
+	}
+}
+
+func TestConfigAProviderWritesIsUnknownBelowTheWrittenKey(t *testing.T) {
+	t.Parallel()
+
+	tree := laraveltest.InstalledPackages(t, laraveltest.Package{
+		Name: acmePackage,
+		Provider: `class ServiceProvider extends \Illuminate\Support\ServiceProvider
+{
+    public function boot(): void
+    {
+        config(['auth.guards.acme' => ['driver' => 'acme']]);
+    }
+}
+`,
+	})
+	tree[laravel.AppConfigFile("auth")] = `<?php return ['guards' => ['web' => ['driver' => 'session']]];`
+
+	proj := laraveltest.Project(t, tree)
+	wantConfig(t, proj, map[string]any{"auth.guards.web": map[string]any{laravel.DriverKey: "session"}})
+
+	for _, key := range []string{"auth", "auth.guards", "auth.guards.acme"} {
+		got, err := proj.Config(key)
+		if err != nil || !got.Lossy {
+			t.Errorf("%s lossy=%v err=%v; want lossy, a provider writes auth.guards.acme", key, got.Lossy, err)
+		}
+	}
+
+	if got, _ := proj.Config("auth.guards"); !reflect.DeepEqual(got.Value, map[string]any{
+		"web": map[string]any{laravel.DriverKey: "session"}, "acme": nil,
+	}) {
+		t.Errorf("auth.guards = %#v; want web as read and acme unknown", got.Value)
+	}
+}

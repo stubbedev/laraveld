@@ -175,7 +175,8 @@ func TestChooseListenKeys(t *testing.T) {
 	}
 
 	for _, test := range cases {
-		files := laraveltest.Files{laravel.ComposerLockFile: reverbLock}
+		files := laraveltest.Installed(t, laravel.ReverbPackage)
+		files[laravel.ComposerLockFile] = reverbLock
 		maps.Copy(files, test.files)
 
 		profile, err := Choose(laraveltest.Project(t, files), test.cfg)

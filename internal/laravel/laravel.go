@@ -31,6 +31,9 @@ const EnvExample = DotEnv + ".example"
 // ComposerLockFile is the app's composer lock file.
 const ComposerLockFile = "composer.lock"
 
+// ComposerManifestFile is the app's composer manifest, relative to its root.
+const ComposerManifestFile = "composer.json"
+
 // SpecificEnvFile is the env file Laravel loads instead of DotEnv for the
 // environment envName, when it exists.
 func SpecificEnvFile(envName string) string { return DotEnv + "." + envName }
@@ -81,6 +84,7 @@ type Project struct {
 	cache   *Cache
 	envFile string
 	env     environment
+	config  *configMemo
 }
 
 // New returns the Project for the app rooted at root, with the environment
@@ -109,6 +113,7 @@ func New(root string, opts Options) (*Project, error) {
 		cache:   cache,
 		envFile: SelectEnvFile(root, opts.EnvName, processEnv),
 		env:     environment{process: processEnv, files: nil},
+		config:  newConfigMemo(),
 	}
 
 	files, err := project.envFiles(opts.EnvName)
@@ -439,4 +444,39 @@ func (p *Project) command(ctx context.Context, argv []string) *exec.Cmd {
 	cmd.Dir = p.root
 
 	return cmd
+}
+
+func lookupEnv(env environment, key string) (any, bool) {
+	raw, found := env.lookup(key)
+	if !found {
+		return nil, false
+	}
+
+	return castEnv(raw), true
+}
+
+func castEnv(raw string) any {
+	switch strings.ToLower(raw) {
+	case phpLitTrue, "(true)":
+		return true
+	case phpLitFalse, "(false)":
+		return false
+	case phpLitNull, "(null)":
+		return nil
+	case "empty", "(empty)":
+		return ""
+	default:
+	}
+
+	if phpQuoted(raw, phpQuotedMinLen) {
+		return raw[1 : len(raw)-1]
+	}
+
+	return raw
+}
+
+const phpQuotedMinLen = 2
+
+func phpQuoted(s string, minLen int) bool {
+	return len(s) >= minLen && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0]
 }

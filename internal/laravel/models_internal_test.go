@@ -2,6 +2,7 @@ package laravel
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/stubbedev/laraveld/internal/testfs"
@@ -129,21 +130,11 @@ func checkUserModel(t *testing.T, user Model) {
 	}
 }
 
-// A model using syntax past the parser's 8.1 grammar is still listed, flagged
-// partial so the client knows the extracted fields may be incomplete.
-func TestScanModelsNewerSyntaxIsPartial(t *testing.T) {
+func TestScanModelsReadsPHP84Syntax(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 	testfs.Mkdir(t, filepath.Join(dir, "app", "Models"))
-	testfs.Write(t, filepath.Join(dir, "app", "Models", "Order.php"), `<?php
-namespace App\Models;
-use Illuminate\Database\Eloquent\Model;
-class Order extends Model
-{
-    protected $table = 'orders';
-}
-`)
 	testfs.Write(t, filepath.Join(dir, "app", "Models", "Product.php"), `<?php
 namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
@@ -151,25 +142,13 @@ class Product extends Model
 {
     protected $table = 'products';
     public string $label { get => strtoupper($this->name); }
+    protected $fillable = ['name'];
 }
 `)
 
-	got := scanModelsByName(t, dir)
-
-	if order, found := got["Order"]; !found || order.Partial {
-		t.Errorf("Order = %+v (found=%v), want found and not partial", order, found)
-	}
-
-	product, found := got["Product"]
-	if !found {
-		t.Fatal("Product model (property hook) not found")
-	}
-
-	if !product.Partial {
-		t.Error("Product.Partial = false, want true")
-	}
-
-	if product.Class != "App\\Models\\Product" || product.Table != "products" {
-		t.Errorf("Product class = %q, table = %q", product.Class, product.Table)
+	product := mustFindModel(t, scanModelsByName(t, dir), "Product")
+	if product.Class != "App\\Models\\Product" || product.Table != "products" ||
+		!reflect.DeepEqual(product.Fillable, []string{"name"}) {
+		t.Errorf("Product = %+v; want class App\\Models\\Product, table products, fillable [name]", product)
 	}
 }

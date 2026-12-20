@@ -3,16 +3,35 @@ package laraveltest
 
 import (
 	"embed"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/testfs"
 )
 
-const artisanScript = "<?php\n"
+const (
+	artisanScript     = "<?php\n"
+	composerDir       = "vendor/composer/"
+	emptyArrayScript  = "<?php\n\nreturn array();\n"
+	autoloadRealClass = "<?php\n\nclass ComposerAutoloaderInitLaraveldTest\n{\n}\n"
+	providerPrefix    = `LaraveldTest\`
+	providerClass     = "ServiceProvider"
+	providerSourceDir = "src"
+	mergeConfigClass  = `class ServiceProvider extends \Illuminate\Support\ServiceProvider
+{
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../config/%s.php', '%s');
+    }
+}
+`
+)
 
 // packagesDir holds verbatim copies of the config files composer packages
 // ship, at <package>/config/<name>.php as an app's own.
@@ -71,7 +90,7 @@ func PackageConfig(t *testing.T, pkg string, names ...string) Files {
 	files := make(Files, len(names))
 
 	for _, name := range names {
-		configFile := path.Join(packagesDir, pkg, filepath.ToSlash(laravel.ConfigFilePaths(name).App))
+		configFile := path.Join(packagesDir, pkg, filepath.ToSlash(laravel.AppConfigFile(name)))
 
 		src, err := packageFiles.ReadFile(configFile)
 		if err != nil {
@@ -80,6 +99,92 @@ func PackageConfig(t *testing.T, pkg string, names ...string) Files {
 
 		files[filepath.ToSlash(laravel.VendorConfigFile(pkg, name))] = string(src)
 	}
+
+	return files
+}
+
+// Package is a composer package installed in an app, which Laravel discovers
+// through the service provider ProviderClass(Name). Provider is that class's
+// PHP source after its namespace line.
+type Package struct {
+	Name     string
+	Provider string
+}
+
+// ProviderClass is the class name of the service provider InstalledPackages
+// registers for the composer package pkg.
+func ProviderClass(pkg string) string {
+	return providerNamespace(pkg) + `\` + providerClass
+}
+
+func providerNamespace(pkg string) string {
+	return providerPrefix + strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+
+		return '_'
+	}, pkg)
+}
+
+// Installed is InstalledPackages of the composer packages pkgs, each with a
+// service provider that merges the package's config/<name>.php under <name>,
+// name being the last segment of the package's name. The config files
+// themselves come from PackageConfig or the test.
+func Installed(t *testing.T, pkgs ...string) Files {
+	t.Helper()
+
+	packages := make([]Package, len(pkgs))
+	for i, pkg := range pkgs {
+		packages[i] = Package{Name: pkg, Provider: fmt.Sprintf(mergeConfigClass, path.Base(pkg), path.Base(pkg))}
+	}
+
+	return InstalledPackages(t, packages...)
+}
+
+// InstalledPackages is the composer metadata of an app with pkgs installed:
+// composer.json, vendor/composer/installed.json, the generated autoloader
+// files and each package's service provider below its src directory.
+func InstalledPackages(t *testing.T, pkgs ...Package) Files {
+	t.Helper()
+
+	type installedPackage struct {
+		Name        string         `json:"name"`
+		InstallPath string         `json:"install-path"` //nolint:tagliatelle // composer's own key
+		Extra       map[string]any `json:"extra"`
+	}
+
+	files := Files{laravel.ComposerManifestFile: "{}"}
+	packages := make([]installedPackage, 0, len(pkgs))
+
+	var psr4 strings.Builder
+
+	psr4.WriteString("<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n")
+
+	for _, pkg := range pkgs {
+		packages = append(packages, installedPackage{
+			Name: pkg.Name, InstallPath: "../" + pkg.Name,
+			Extra: map[string]any{"laravel": map[string]any{"providers": []string{ProviderClass(pkg.Name)}}},
+		})
+		fmt.Fprintf(&psr4, "    '%s\\\\' => array($vendorDir . '/%s/%s'),\n",
+			strings.ReplaceAll(providerNamespace(pkg.Name), `\`, `\\`), pkg.Name, providerSourceDir)
+		files[path.Join("vendor", pkg.Name, providerSourceDir, providerClass+laravel.PHPExt)] =
+			"<?php\n\nnamespace " + providerNamespace(pkg.Name) + ";\n\n" + pkg.Provider
+	}
+
+	psr4.WriteString(");\n")
+
+	installed, err := json.Marshal(map[string]any{"packages": packages})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files[composerDir+"installed.json"] = string(installed)
+	files[composerDir+"autoload_psr4.php"] = psr4.String()
+	files[composerDir+"autoload_namespaces.php"] = emptyArrayScript
+	files[composerDir+"autoload_classmap.php"] = emptyArrayScript
+	files[composerDir+"autoload_files.php"] = emptyArrayScript
+	files[composerDir+"autoload_real.php"] = autoloadRealClass
 
 	return files
 }

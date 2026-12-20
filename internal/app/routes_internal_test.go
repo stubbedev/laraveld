@@ -23,7 +23,7 @@ func TestResolveActionFile(t *testing.T) {
 	dir := t.TempDir()
 	testfs.Write(
 		t,
-		filepath.Join(dir, "composer.json"),
+		filepath.Join(dir, laravel.ComposerManifestFile),
 		`{"autoload":{"psr-4":{"App\\":"app/","App\\Http\\":"app/Http/"}}}`,
 	)
 	testfs.Mkdir(t, filepath.Join(dir, "app", "Http", "Controllers"))
@@ -57,7 +57,11 @@ func TestResolveActionFilePSR4List(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	testfs.Write(t, filepath.Join(dir, "composer.json"), `{"autoload":{"psr-4":{"App\\":["src/","app/"]}}}`)
+	testfs.Write(
+		t,
+		filepath.Join(dir, laravel.ComposerManifestFile),
+		`{"autoload":{"psr-4":{"App\\":["src/","app/"]}}}`,
+	)
 	testfs.Mkdir(t, filepath.Join(dir, "app", "Http"))
 	testfs.Write(
 		t,

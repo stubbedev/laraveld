@@ -19,7 +19,6 @@ type modelSummary struct {
 	File      string `json:"file"`
 	Factory   string `json:"factory,omitempty"`
 	Relations int    `json:"relations"`
-	Partial   bool   `json:"partial,omitempty"`
 }
 
 // modelsResultKey is the list-mode result key holding the summaries.
@@ -81,7 +80,6 @@ func summarizeModels(found []laravel.Model) []modelSummary {
 			File:      info.File,
 			Factory:   info.Factory,
 			Relations: len(info.Relations),
-			Partial:   info.Partial,
 		})
 	}
 

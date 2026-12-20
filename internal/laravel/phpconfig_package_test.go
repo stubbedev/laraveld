@@ -22,6 +22,7 @@ func horizonApp(t *testing.T, files laraveltest.Files) *laravel.Project {
 	t.Helper()
 
 	tree := laraveltest.PackageConfig(t, laravel.HorizonPackage, horizonConfigName)
+	maps.Copy(tree, laraveltest.Installed(t, laravel.HorizonPackage))
 	maps.Copy(tree, laraveltest.FrameworkConfig(t, queueConfigName))
 	maps.Copy(tree, files)
 
@@ -51,7 +52,7 @@ func TestConfigMergesThePublishedConfigOverThePackagesAtTheTopLevelOnly(t *testi
 	t.Parallel()
 
 	proj := horizonApp(t, laraveltest.Files{
-		laravel.ConfigFilePaths(horizonConfigName).App: `<?php return [
+		laravel.AppConfigFile(horizonConfigName): `<?php return [
     'use' => 'redis',
     'defaults' => ['emails' => ['connection' => 'redis', 'queue' => ['emails']]],
 ];`,
@@ -80,11 +81,12 @@ func TestConfigMergesPackageConfigWithoutTheFrameworkMerge(t *testing.T) {
 	got, err := proj.ConfigLookupPaths(horizonConfigName)
 
 	want := laravel.ConfigPaths{
-		App:       laravel.ConfigFilePaths(horizonConfigName).App,
+		Cache:     "",
+		App:       laravel.AppConfigFile(horizonConfigName),
 		Framework: "",
-		Package:   laravel.VendorConfigFile(laravel.HorizonPackage, horizonConfigName),
+		Packages:  []string{laravel.VendorConfigFile(laravel.HorizonPackage, horizonConfigName)},
 	}
-	if err != nil || got != want {
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ConfigLookupPaths(horizon) = %+v, %v; want %+v", got, err, want)
 	}
 
@@ -98,12 +100,12 @@ func TestConfigOfAPublishedConfigArrayMergeRejectsIsLossy(t *testing.T) {
 	t.Parallel()
 
 	proj := horizonApp(t, laraveltest.Files{
-		laravel.ConfigFilePaths(horizonConfigName).App: `<?php return 'horizon';`,
+		laravel.AppConfigFile(horizonConfigName): `<?php return 'horizon';`,
 	})
 
 	got, err := proj.Config(horizonConfigName)
-	if err != nil || !got.Found || !got.Lossy || got.Value != horizonConfigName {
-		t.Errorf("horizon = %#v found=%v lossy=%v err=%v; want the app's value, lossy",
+	if err != nil || got.Found || !got.Lossy {
+		t.Errorf("horizon = %#v found=%v lossy=%v err=%v; want unknown, as array_merge throws on a string",
 			got.Value, got.Found, got.Lossy, err)
 	}
 }
@@ -122,7 +124,7 @@ func TestConfigWithoutTheInstalledPackageReadsNoPackageConfig(t *testing.T) {
 func TestConfigSourcesAreTheLookupFilesThatExist(t *testing.T) {
 	t.Parallel()
 
-	appFile := laravel.ConfigFilePaths(horizonConfigName).App
+	appFile := laravel.AppConfigFile(horizonConfigName)
 	packageFile := laravel.VendorConfigFile(laravel.HorizonPackage, horizonConfigName)
 	published := laraveltest.Files{appFile: `<?php return ['use' => 'redis'];`}
 
@@ -139,7 +141,7 @@ func TestConfigSourcesAreTheLookupFilesThatExist(t *testing.T) {
 		},
 		{
 			name: "framework", proj: horizonApp(t, nil), cfg: queueConfigName,
-			want: []string{laravel.ConfigFilePaths(queueConfigName).Framework},
+			want: []string{laravel.VendorConfigFile(laravel.FrameworkPackage, queueConfigName)},
 		},
 		{
 			name: "framework merge off",

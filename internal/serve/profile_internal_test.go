@@ -260,7 +260,8 @@ func TestDetectNamesTheFilesOctaneServerComesFrom(t *testing.T) {
 	}
 
 	for _, test := range cases {
-		files := laraveltest.Files{laravel.ComposerLockFile: octaneLock}
+		files := laraveltest.Installed(t, laravel.OctanePackage)
+		files[laravel.ComposerLockFile] = octaneLock
 		maps.Copy(files, test.files)
 
 		_, reason, err := Detect(laraveltest.Project(t, files), settings(devconfig.ServerAuto, nil, nil), exec.LookPath)

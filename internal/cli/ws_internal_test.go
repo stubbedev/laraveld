@@ -96,7 +96,8 @@ func TestWSHostAndPortPrecedence(t *testing.T) {
 	t.Parallel()
 
 	for _, precedence := range slices.Concat(wsEnvPrecedence(), wsConfigPrecedence()) {
-		files := laraveltest.Files{laravel.ComposerLockFile: reverbLockJSON}
+		files := laraveltest.Installed(t, laravel.ReverbPackage)
+		files[laravel.ComposerLockFile] = reverbLockJSON
 		maps.Copy(files, precedence.files)
 
 		environ := make([]string, 0, len(precedence.env))

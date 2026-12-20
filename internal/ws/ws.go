@@ -141,7 +141,7 @@ func Choose(project *laravel.Project, cfg devconfig.WS) (Choice, error) {
 }
 
 // ConfigFile is the app's config/reverb.php, relative to its root.
-func ConfigFile() string { return laravel.ConfigFilePaths(reverbConfigName).App }
+func ConfigFile() string { return laravel.AppConfigFile(reverbConfigName) }
 
 func reverbListenKeys(project *laravel.Project) (serve.ListenKeys, error) {
 	sources, err := project.ConfigSources(reverbConfigName)

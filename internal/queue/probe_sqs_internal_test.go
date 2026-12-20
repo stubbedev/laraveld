@@ -348,7 +348,7 @@ func TestSQSWithoutARegionIsAnError(t *testing.T) {
 
 	keyOnly := phpConfigOpenTag + sqsQueueConfig(`'key' => '`+testSQSKey+`', 'secret' => '`+testSQSSecret+`'`) +
 		phpConfigCloseTag
-	queueFile := laravel.ConfigFilePaths("queue").App
+	queueFile := laravel.AppConfigFile("queue")
 
 	project := laraveltest.Project(t, laraveltest.Files{queueFile: keyOnly})
 	probed, _ := resolvedWorker(t, project, testSQSConn).Probed()

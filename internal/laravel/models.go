@@ -3,17 +3,24 @@ package laravel
 import (
 	"bytes"
 	"io/fs"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
-	"github.com/VKCOM/php-parser/pkg/ast"
+	"github.com/stubbedev/phpkit/ast"
+	"github.com/stubbedev/phpkit/phpfile"
+	"github.com/stubbedev/phpkit/symbols"
+	"github.com/stubbedev/phpkit/token"
 )
 
-// modelRelationType returns the canonical name of the Eloquent relation
-// builder a $this->method() call names (matched case-insensitively, as PHP
-// does), or "" when it isn't one.
+const (
+	modelTableProp    = "table"
+	modelFillableProp = "fillable"
+	modelGuardedProp  = "guarded"
+	modelCastsProp    = "casts"
+	modelCastsMethod  = "casts"
+	factorySuffix     = "Factory"
+)
+
 func modelRelationType(method string) string {
 	for _, relation := range [...]string{
 		"hasOne", "hasMany", "belongsTo", "belongsToMany", "hasOneThrough", "hasManyThrough",
@@ -27,13 +34,19 @@ func modelRelationType(method string) string {
 	return ""
 }
 
-// modelScanRoots are the directories scanned for Eloquent models, covering the
-// standard layout plus modular apps (app/Modules, top-level Modules/, src/).
+func eloquentBaseClasses() []string {
+	return []string{
+		`Illuminate\Database\Eloquent\Model`,
+		`Illuminate\Foundation\Auth\User`,
+		`Illuminate\Database\Eloquent\Relations\Pivot`,
+		`Illuminate\Database\Eloquent\Relations\MorphPivot`,
+	}
+}
+
 func modelScanRoots() []string {
 	return []string{laravelAppDir, "Modules", "src"}
 }
 
-// modelSkipDir reports directories never descended when scanning for models.
 func modelSkipDir(name string) bool {
 	switch name {
 	case laravelVendorDir, "node_modules", ".git", laravelStorageDir, "bootstrap", "tests":
@@ -63,18 +76,16 @@ type Model struct {
 	Casts     map[string]string `json:"casts,omitempty"`
 	Relations []Relation        `json:"relations,omitempty"`
 	Factory   string            `json:"factory,omitempty"`
-	// Partial marks a model whose file uses PHP syntax newer than the parser
-	// understands; the fields above may be incomplete.
-	Partial bool `json:"partial,omitempty"`
 }
 
-// factoryFor returns the relative path of a model's factory by Laravel's naming
-// convention (database/factories/<Name>Factory.php), or "" when none exists.
-func (p *Project) factoryFor(name string) string {
-	rel := filepath.Join(laravelDBDir, "factories", name+"Factory.php")
+type scannedClass struct {
+	model   Model
+	isModel bool
+}
 
-	info, err := os.Stat(p.Path(rel))
-	if err == nil && !info.IsDir() {
+func (p *Project) factoryFor(name string) string {
+	rel := filepath.Join(laravelDBDir, "factories", name+factorySuffix+PHPExt)
+	if isFile(p.Path(rel)) {
 		return rel
 	}
 
@@ -82,85 +93,82 @@ func (p *Project) factoryFor(name string) string {
 }
 
 // Models walks the app's source roots (app/, Modules/, src/) and returns every
-// class that looks like an Eloquent model, with its factory when one exists.
+// class that is an Eloquent model, with its factory when one exists. A file
+// that does not parse contributes none.
 func (p *Project) Models() []Model {
-	var out []Model
-
-	eval := p.newEvaluator()
+	var classes []scannedClass
 
 	for _, root := range modelScanRoots() {
-		dir := p.Path(root)
-
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-
-		_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, _ error) error {
-			if entry == nil {
+		_ = filepath.WalkDir(p.Path(root), func(path string, entry fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				return fs.SkipDir
+			case entry.IsDir() && modelSkipDir(entry.Name()):
+				return fs.SkipDir
+			case entry.IsDir() || !strings.HasSuffix(path, PHPExt):
 				return nil
+			default:
 			}
 
-			if entry.IsDir() {
-				if modelSkipDir(entry.Name()) {
-					return fs.SkipDir
-				}
-
-				return nil
-			}
-
-			if strings.HasSuffix(path, PHPExt) && looksLikeModelFile(path) {
-				out = append(out, p.modelsInFile(eval, path)...)
+			found, err := loadCached(p.cache, path, func(src []byte) ([]scannedClass, error) {
+				return p.scanModelFile(path, src)
+			})
+			if err == nil {
+				classes = append(classes, found...)
 			}
 
 			return nil
 		})
 	}
 
-	for i := range out {
-		out[i].Factory = p.factoryFor(out[i].Name)
+	return p.resolveModels(classes)
+}
+
+func (p *Project) resolveModels(classes []scannedClass) []Model {
+	models := modelClassNames(classes)
+	out := make([]Model, 0, len(classes))
+
+	for _, class := range classes {
+		if models[strings.ToLower(class.model.Class)] {
+			model := class.model
+			model.Factory = p.factoryFor(model.Name)
+			out = append(out, model)
+		}
 	}
 
 	return out
 }
 
-// modelsInFile returns the models declared in one PHP file; a file that
-// fails to parse contributes none.
-func (p *Project) modelsInFile(eval *evaluator, path string) []Model {
-	file, err := p.parseFileAST(path)
-	if err != nil {
-		return nil
+func modelClassNames(classes []scannedClass) map[string]bool {
+	models := map[string]bool{}
+	for _, base := range eloquentBaseClasses() {
+		models[strings.ToLower(base)] = true
 	}
 
-	rel, _ := filepath.Rel(p.root, path)
+	for changed := true; changed; {
+		changed = false
 
-	found := eval.modelsInStmts(file.root.Stmts, "", rel)
-	if len(found) == 0 && file.partial {
-		if info, ok := modelFromHeader(path, rel); ok {
-			found = append(found, info)
+		for _, class := range classes {
+			name := strings.ToLower(class.model.Class)
+			if !models[name] && (class.isModel || models[strings.ToLower(class.model.Extends)]) {
+				models[name], changed = true, true
+			}
 		}
 	}
 
-	for i := range found {
-		found[i].Partial = file.partial
-	}
-
-	return found
+	return models
 }
 
-// looksLikeModelFile is a cheap byte pre-filter to avoid AST-parsing every PHP
-// file in a large app.
-func looksLikeModelFile(path string) bool {
-	raw, err := os.ReadFile(path) //nolint:gosec // G304: scanning the project's own source is the point
-	if err != nil || !bytes.Contains(raw, []byte("extends")) {
+func looksLikeModelSource(src []byte) bool {
+	if !bytes.Contains(src, []byte("extends")) {
 		return false
 	}
 
 	for _, marker := range [][]byte{
-		[]byte("Model"), []byte("Authenticatable"), []byte("Pivot"),
+		[]byte("Model"), []byte("Authenticatable"), []byte("Pivot"), []byte("Auth\\User"),
 		[]byte("$table"), []byte("$fillable"), []byte("$guarded"), []byte("$casts"),
 	} {
-		if bytes.Contains(raw, marker) {
+		if bytes.Contains(src, marker) {
 			return true
 		}
 	}
@@ -168,319 +176,210 @@ func looksLikeModelFile(path string) bool {
 	return false
 }
 
-// Declaration patterns for modelFromHeader.
-var (
-	namespaceDeclRe = regexp.MustCompile(`(?m)^\s*namespace\s+([\w\\]+)\s*[;{]`)
-	classDeclRe     = regexp.MustCompile(
-		`(?m)^\s*(?:(?:abstract|final|readonly)\s+)*class\s+(\w+)\s+extends\s+([\w\\]+)`,
-	)
-	tablePropRe = regexp.MustCompile(`\$table\s*=\s*['"]([^'"]+)['"]`)
-)
+func (p *Project) scanModelFile(path string, src []byte) ([]scannedClass, error) {
+	if !looksLikeModelSource(src) {
+		return nil, nil
+	}
 
-// modelFromHeader recovers a model's identity (namespace, class, parent,
-// $table) by pattern-matching its source, for files whose class statement the
-// parser could not recover from. Members aren't extracted.
-func modelFromHeader(path, rel string) (Model, bool) {
-	var none Model
-
-	raw, err := os.ReadFile(path) //nolint:gosec // G304: scanning the project's own source is the point
+	rel, err := filepath.Rel(p.root, path)
 	if err != nil {
-		return none, false
+		rel = path
 	}
 
-	classMatch := classDeclRe.FindSubmatch(raw)
-	if classMatch == nil || !modelish(string(classMatch[2])) {
-		return none, false
-	}
+	var classes []scannedClass
 
-	name := string(classMatch[1])
-	info := newModelInfo(name, "", rel, string(classMatch[2]))
+	err = parsePHP(path, src, func(file *phpfile.File) error {
+		reader := modelReader{file: file, compiler: compiler{file: file, path: path}, root: p.root}
 
-	if nsMatch := namespaceDeclRe.FindSubmatch(raw); nsMatch != nil {
-		info.Namespace = string(nsMatch[1])
-		info.Class = info.Namespace + "\\" + info.Name
-	}
+		ast.Walk(file.Tree.Program().Node(), func(node ast.Node) bool {
+			class, isClass := ast.As[ast.ClassDecl](node)
+			if !isClass {
+				return true
+			}
 
-	if tableMatch := tablePropRe.FindSubmatch(raw); tableMatch != nil {
-		info.Table = string(tableMatch[1])
-	}
+			if scanned, named := reader.class(class, rel); named {
+				classes = append(classes, scanned)
+			}
 
-	return info, true
+			return false
+		})
+
+		return nil
+	})
+
+	return classes, err
 }
 
-// newModelInfo returns a model's identity; its class is namespace-qualified
-// when namespace is set. Members are filled in by the caller.
-func newModelInfo(name, namespace, file, extends string) Model {
-	class := name
-	if namespace != "" {
-		class = namespace + "\\" + name
+type modelReader struct {
+	file     *phpfile.File
+	compiler compiler
+	root     string
+}
+
+func (r modelReader) class(class ast.ClassDecl, rel string) (scannedClass, bool) {
+	var none scannedClass
+
+	decl, _ := symbols.ClassDeclOf(class.Node())
+
+	name, named := r.file.Declared(decl)
+	if !named || class.Extends().IsNil() {
+		return none, false
+	}
+
+	written := class.Extends().Span().Text(r.file.Src)
+	parent := strings.TrimPrefix(written, `\`)
+
+	if resolved, ok := r.file.Names.Lookup(class.Extends().ID()); ok {
+		parent = resolved.Name
+	}
+
+	model := newModel(name, parent, rel)
+	isModel := r.members(&model, class)
+
+	return scannedClass{model: model, isModel: isModel || modelish(written) || modelish(parent)}, true
+}
+
+func (r modelReader) members(model *Model, class ast.ClassDecl) bool {
+	isModel := false
+
+	for _, member := range class.Members().All() {
+		switch member.Kind() { //nolint:exhaustive // only properties and methods describe a model
+		case ast.KindProperty:
+			isModel = r.property(model, ast.Narrow[ast.Property](member)) || isModel
+		case ast.KindMethod:
+			isModel = r.method(model, ast.Narrow[ast.Method](member)) || isModel
+		default:
+		}
+	}
+
+	return isModel
+}
+
+func newModel(class, parent, rel string) Model {
+	namespace, short, qualified := strings.CutLast(class, `\`)
+	if !qualified {
+		namespace, short = "", class
 	}
 
 	return Model{
-		Name:      name,
-		Namespace: namespace,
-		Class:     class,
-		File:      file,
-		Extends:   extends,
-		Table:     "",
-		Fillable:  nil,
-		Guarded:   nil,
-		Casts:     nil,
-		Relations: nil,
-		Factory:   "",
-		Partial:   false,
+		Name: strings.Clone(short), Namespace: strings.Clone(namespace), Class: strings.Clone(class), File: rel,
+		Extends: strings.Clone(parent), Table: "", Fillable: nil, Guarded: nil, Casts: nil, Relations: nil, Factory: "",
 	}
 }
 
-func (e *evaluator) modelsInStmts(stmts []ast.Vertex, ns, file string) []Model {
-	var out []Model
+func modelish(extends string) bool {
+	lower := strings.ToLower(extends)
 
-	cur := ns
-
-	for _, stmt := range stmts {
-		switch node := stmt.(type) {
-		case *ast.StmtNamespace:
-			if len(node.Stmts) > 0 {
-				out = append(out, e.modelsInStmts(node.Stmts, nameString(node.Name), file)...)
-			} else {
-				cur = nameString(node.Name)
-			}
-		case *ast.StmtClass:
-			if info, ok := e.classToModel(node, cur, file); ok {
-				out = append(out, info)
-			}
-		default:
-		}
-	}
-
-	return out
+	return strings.Contains(lower, "model") || strings.Contains(lower, "authenticatable") ||
+		strings.Contains(lower, "pivot")
 }
 
-// varName returns a variable/property name without the leading '$' (the parser
-// keeps the sigil in the identifier).
-func varName(v ast.Vertex) string {
-	ev, ok := v.(*ast.ExprVariable)
-	if !ok {
-		return ""
-	}
-
-	return strings.TrimPrefix(identString(ev.Name), "$")
+func (r modelReader) value(x ast.Expr) any {
+	return r.compiler.expr(x).eval(newScope(r.root, nil))
 }
 
-func (e *evaluator) classToModel(class *ast.StmtClass, namespace, file string) (Model, bool) {
-	var none Model
-
-	name := identString(class.Name)
-	if name == "" {
-		return none, false
-	}
-
-	info := newModelInfo(name, namespace, file, nameString(class.Extends))
-	isModel := modelish(info.Extends)
-
-	for _, stmt := range class.Stmts {
-		switch member := stmt.(type) {
-		case *ast.StmtPropertyList:
-			if e.applyModelProperty(&info, member) {
-				isModel = true
-			}
-		case *ast.StmtClassMethod:
-			if e.applyModelMethod(&info, member) {
-				isModel = true
-			}
-		default:
-		}
-	}
-
-	return info, isModel
-}
-
-// applyModelMethod records a casts() method or a relation method and reports
-// whether the method was one of them.
-func (e *evaluator) applyModelMethod(info *Model, method *ast.StmtClassMethod) bool {
-	if casts, ok := e.extractCastsMethod(method); ok {
-		info.Casts = casts
-
-		return true
-	}
-
-	if rel, ok := e.extractRelation(method); ok {
-		info.Relations = append(info.Relations, rel)
-
-		return true
-	}
-
-	return false
-}
-
-// applyModelProperty records $table/$fillable/$guarded/$casts and reports
-// whether the property was one of them.
-func (e *evaluator) applyModelProperty(info *Model, list *ast.StmtPropertyList) bool {
+func (r modelReader) property(model *Model, prop ast.Property) bool {
 	matched := false
 
-	for _, node := range list.Props {
-		prop, isProp := node.(*ast.StmtProperty)
-		if !isProp {
+	for _, item := range prop.Items().All() {
+		if item.Default().IsNil() {
 			continue
 		}
 
-		switch varName(prop.Var) {
-		case "table":
-			if table, isStr := e.evalPHP(prop.Expr).(string); isStr {
-				info.Table = table
+		switch r.file.Variable(item.Var()) {
+		case modelTableProp:
+			table, isText := r.value(item.Default()).(string)
+			if !isText {
+				continue
 			}
 
-			matched = true
-		case "fillable":
-			info.Fillable = toStrSlice(e.evalPHP(prop.Expr))
-			matched = true
-		case "guarded":
-			info.Guarded = toStrSlice(e.evalPHP(prop.Expr))
-			matched = true
-		case "casts":
-			info.Casts = toStrMap(e.evalPHP(prop.Expr))
-			matched = true
+			model.Table = table
+		case modelFillableProp:
+			model.Fillable = stringValues(r.value(item.Default()))
+		case modelGuardedProp:
+			model.Guarded = stringValues(r.value(item.Default()))
+		case modelCastsProp:
+			model.Casts = toStrMap(r.value(item.Default()))
 		default:
+			continue
 		}
+
+		matched = true
 	}
 
 	return matched
 }
 
-// extractCastsMethod reads a Laravel 11 `protected function casts(): array {
-// return [...]; }` body into a casts map.
-func (e *evaluator) extractCastsMethod(method *ast.StmtClassMethod) (map[string]string, bool) {
-	if !strings.EqualFold(identString(method.Name), "casts") {
-		return nil, false
+func (r modelReader) method(model *Model, method ast.Method) bool {
+	if method.Body().IsNil() {
+		return false
 	}
 
-	body, ok := method.Stmt.(*ast.StmtStmtList)
-	if !ok {
-		return nil, false
-	}
+	name := strings.Clone(method.Name().Span().Text(r.file.Src))
 
-	for _, st := range body.Stmts {
-		ret, ok := st.(*ast.StmtReturn)
-		if !ok {
+	for _, stmt := range method.Body().Stmts().All() {
+		ret, isReturn := ast.As[ast.Return](stmt)
+		if !isReturn || ret.Value().IsNil() {
 			continue
 		}
 
-		if arr, ok := ret.Expr.(*ast.ExprArray); ok {
-			return toStrMap(e.evalArray(arr)), true
+		if strings.EqualFold(name, modelCastsMethod) && ret.Value().Kind() == ast.KindArray {
+			model.Casts = toStrMap(r.value(ret.Value()))
+
+			return true
+		}
+
+		if call, isRelation := r.relationCall(ret.Value()); isRelation {
+			relation := Relation{Method: name, Type: modelRelationType(r.file.Identifier(call.Name())), Related: ""}
+			if args := call.Args().Args(); args.Len() > 0 {
+				if related, isText := r.value(args.At(0).Value()).(string); isText {
+					relation.Related = related
+				}
+			}
+
+			model.Relations = append(model.Relations, relation)
+
+			return true
 		}
 	}
 
-	return nil, false
+	return false
 }
 
-// extractRelation detects `return $this-><relation>(Related::class, ...)` method
-// bodies, unwrapping any chained calls (->withDefault(), ->where(), ...).
-func (e *evaluator) extractRelation(method *ast.StmtClassMethod) (Relation, bool) {
-	var none Relation
-
-	body, ok := method.Stmt.(*ast.StmtStmtList)
-	if !ok {
-		return none, false
-	}
-
-	for _, stmt := range body.Stmts {
-		ret, isReturn := stmt.(*ast.StmtReturn)
-		if !isReturn {
-			continue
-		}
-
-		call := baseRelationCall(ret.Expr)
-		if call == nil {
-			continue
-		}
-
-		return Relation{
-			Method:  identString(method.Name),
-			Type:    modelRelationType(identString(call.Method)),
-			Related: e.relatedClass(call),
-		}, true
-	}
-
-	return none, false
-}
-
-// relatedClass is the relation's first argument (Related::class) when it
-// evaluates to a string, else "".
-func (e *evaluator) relatedClass(call *ast.ExprMethodCall) string {
-	if len(call.Args) == 0 {
-		return ""
-	}
-
-	arg, isArg := call.Args[0].(*ast.Argument)
-	if !isArg {
-		return ""
-	}
-
-	related, isStr := e.evalPHP(arg.Expr).(string)
-	if !isStr {
-		return ""
-	}
-
-	return related
-}
-
-// baseRelationCall walks down a (possibly chained) method-call expression and
-// returns the $this-><relation>(...) call, or nil.
-func baseRelationCall(expr ast.Vertex) *ast.ExprMethodCall {
+func (r modelReader) relationCall(expr ast.Expr) (ast.MethodCall, bool) {
 	for {
-		call, ok := expr.(*ast.ExprMethodCall)
-		if !ok {
-			return nil
+		call, isCall := ast.As[ast.MethodCall](expr)
+		if !isCall {
+			return ast.MethodCall{}, false
 		}
 
-		if isThis(call.Var) && modelRelationType(identString(call.Method)) != "" {
-			return call
+		if r.file.IsThis(call.Object()) {
+			return call, modelRelationType(r.file.Identifier(call.Name())) != ""
 		}
 
-		expr = call.Var
+		expr = call.Object()
 	}
 }
 
-func isThis(v ast.Vertex) bool {
-	return varName(v) == "this"
-}
-
-func modelish(extends string) bool {
-	e := strings.ToLower(extends)
-
-	return strings.Contains(e, "model") || strings.Contains(e, "authenticatable") || strings.Contains(e, "pivot")
-}
-
-func toStrSlice(v any) []string {
-	arr, ok := v.([]any)
-	if !ok {
+func toStrMap(value any) map[string]string {
+	arr, isArr := value.(*phpArray)
+	if !isArr {
 		return nil
 	}
 
-	out := make([]string, 0, len(arr))
-	for _, x := range arr {
-		if s, ok := x.(string); ok {
-			out = append(out, s)
+	out := make(map[string]string, len(arr.entries))
+
+	for _, entry := range arr.entries {
+		if !entry.known {
+			continue
 		}
-	}
 
-	return out
-}
-
-func toStrMap(v any) map[string]string {
-	obj, ok := v.(map[string]any)
-	if !ok {
-		return nil
-	}
-
-	out := make(map[string]string, len(obj))
-	for key, val := range obj {
-		switch text := val.(type) {
-		case string:
-			out[key] = strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
-		default:
-			out[key] = ""
+		text, isText := entry.value.(string)
+		if !isText {
+			continue
 		}
+
+		out[entry.key.String()] = strings.TrimSpace(strings.ReplaceAll(text, token.TextNewline, " "))
 	}
 
 	return out
