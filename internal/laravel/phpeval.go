@@ -77,7 +77,7 @@ func (p *Project) runFile(path string) (consteval.Value, error) {
 		return consteval.Value{}, err
 	}
 
-	opts := p.eval
+	opts := p.eval()
 	opts.File = consteval.StringValue(path)
 
 	value, returned := program.Run(opts)

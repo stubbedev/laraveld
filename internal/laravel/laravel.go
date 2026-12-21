@@ -88,7 +88,7 @@ type Project struct {
 	cache   *Cache
 	envFile string
 	env     environment
-	eval    consteval.Options
+	eval    func() consteval.Options
 	noEnv   func() consteval.Options
 	config  *configMemo
 }
@@ -119,11 +119,9 @@ func New(root string, opts Options) (*Project, error) {
 		cache:   cache,
 		envFile: SelectEnvFile(root, opts.EnvName, processEnv),
 		env:     environment{process: processEnv, files: nil},
-		eval: consteval.Options{
-			File: consteval.UnknownValue(), Functions: nil, Constant: nil, IndexRule: configIndexRule(),
-		},
-		noEnv:  nil,
-		config: newConfigMemo(),
+		eval:    nil,
+		noEnv:   nil,
+		config:  newConfigMemo(),
 	}
 
 	files, err := project.envFiles(opts.EnvName)
@@ -132,10 +130,12 @@ func New(root string, opts Options) (*Project, error) {
 	}
 
 	project.env.files = files
-	project.eval = phplaravel.Environment{
-		Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: projectPHP,
-	}.Options("")
-	project.noEnv = sync.OnceValue(func() consteval.Options { return withoutEnv(project.eval) })
+	project.eval = sync.OnceValue(func() consteval.Options {
+		return phplaravel.Environment{
+			Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: projectPHP,
+		}.Options("")
+	})
+	project.noEnv = sync.OnceValue(func() consteval.Options { return withoutEnv(project.eval()) })
 
 	return project, nil
 }
