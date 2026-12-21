@@ -13,7 +13,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
-	github.com/stubbedev/fsd v0.0.0-20261221093726-ed5612bcb757
+	github.com/stubbedev/fsd v0.0.0-20261221112942-886e21732d64
 	github.com/stubbedev/phpkit v0.0.0-20261221061451-58293f0a459a
 	github.com/toon-format/toon-go v1.0.1
 	go.yaml.in/yaml/v3 v3.0.4
