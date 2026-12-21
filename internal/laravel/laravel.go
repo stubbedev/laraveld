@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/stubbedev/phpkit/consteval"
 	phplaravel "github.com/stubbedev/phpkit/laravel"
@@ -88,6 +89,7 @@ type Project struct {
 	envFile string
 	env     environment
 	eval    consteval.Options
+	noEnv   func() consteval.Options
 	config  *configMemo
 }
 
@@ -120,6 +122,7 @@ func New(root string, opts Options) (*Project, error) {
 		eval: consteval.Options{
 			File: consteval.UnknownValue(), Functions: nil, Constant: nil, IndexRule: configIndexRule(),
 		},
+		noEnv:  nil,
 		config: newConfigMemo(),
 	}
 
@@ -132,6 +135,7 @@ func New(root string, opts Options) (*Project, error) {
 	project.eval = phplaravel.Environment{
 		Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: projectPHP,
 	}.Options("")
+	project.noEnv = sync.OnceValue(func() consteval.Options { return withoutEnv(project.eval) })
 
 	return project, nil
 }

@@ -233,12 +233,17 @@ type providerReader struct {
 }
 
 func (p *Project) providerReader(file *phpfile.File, path string) providerReader {
-	eval := p.eval
+	eval := p.noEnv()
 	eval.File = consteval.StringValue(path)
+
+	return providerReader{file: file, path: path, eval: eval}
+}
+
+func withoutEnv(eval consteval.Options) consteval.Options {
 	eval.Functions = maps.Clone(eval.Functions)
 	delete(eval.Functions, consteval.FunctionKey(envFunction))
 
-	return providerReader{file: file, path: path, eval: eval}
+	return eval
 }
 
 func (r providerReader) evaluator() consteval.Evaluator {
