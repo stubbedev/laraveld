@@ -80,8 +80,17 @@ type Part struct {
 	Name string
 	// Public is the host:port Serve listens on for the part's clients.
 	Public string
-	// Internal is the host:port the part listens on once Run started it.
-	Internal string
+	// Plan decides, at each start of the part, where that start listens and
+	// how it runs. Nothing holds the address between two starts, so one
+	// planned for an earlier start may have been taken since. An error ends
+	// the start as an error of Server.Run does.
+	Plan func(ctx context.Context) (Server, error)
+}
+
+// Server is one start of a part.
+type Server struct {
+	// Address is the host:port the part listens on once Run started it.
+	Address string
 	// Run runs the part until its ctx ends; it may return earlier, when the
 	// part gave up.
 	Run stack.Runner
@@ -132,6 +141,7 @@ func Dial(ctx context.Context, address string) (net.Conn, error) {
 }
 
 type run struct {
+	address  string
 	cancel   context.CancelFunc
 	done     chan struct{}
 	err      error
@@ -139,6 +149,15 @@ type run struct {
 	restarts chan stack.Restart
 	stopping bool
 	idled    bool
+}
+
+func (r *run) ended() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
 }
 
 type activator struct {
@@ -157,11 +176,11 @@ type activator struct {
 }
 
 // Serve listens on part.Public until ctx ends. The first connection starts
-// part.Run with a Feed of its own; every connection is proxied to
-// part.Internal, dialled again every RetryEvery until it accepts, the part's
-// Run returns or StartTimeout passes. Once no connection has been open for
-// deps.Idle, Run's ctx is cancelled; connections arriving while it stops wait
-// and start it again. When Run returns by itself, the connections still
+// the Server part.Plan returns, with a Feed of its own; every connection is
+// proxied to that Server's Address, dialled again every RetryEvery until it
+// accepts, its Run returns or StartTimeout passes. Once no connection has been
+// open for deps.Idle, Run's ctx is cancelled; connections arriving while it
+// stops wait and start it again. When Run returns by itself, the connections still
 // waiting for it are closed, and the next one starts it again. While the part
 // does not run, change batches are dropped and restart requests answered at
 // once; while it runs, both are passed on. Serve returns once ctx has ended
@@ -267,11 +286,13 @@ func (act *activator) admit(ctx context.Context, conn net.Conn) {
 func (act *activator) start(ctx context.Context) {
 	act.emit(act.event(Waking))
 
+	server, planErr := act.part.Plan(ctx)
 	runCtx, cancel := context.WithCancel(ctx)
 	started := &run{
+		address:  server.Address,
 		cancel:   cancel,
 		done:     make(chan struct{}),
-		err:      nil,
+		err:      planErr,
 		changes:  nil,
 		restarts: make(chan stack.Restart),
 		stopping: false,
@@ -282,13 +303,17 @@ func (act *activator) start(ctx context.Context) {
 		started.changes = make(chan watch.Batch)
 	}
 
-	inner := stack.Feed{Changes: started.changes, Restarts: started.restarts}
+	if planErr != nil {
+		close(started.done)
+	} else {
+		inner := stack.Feed{Changes: started.changes, Restarts: started.restarts}
 
-	go func() {
-		defer close(started.done)
+		go func() {
+			defer close(started.done)
 
-		started.err = act.part.Run(runCtx, inner)
-	}()
+			started.err = server.Run(runCtx, inner)
+		}()
+	}
 
 	act.run = started
 	act.relay(func(done <-chan struct{}) { forward(done, act.feed, started) })
@@ -298,10 +323,10 @@ func (act *activator) dispatch(ctx context.Context, conn net.Conn) {
 	act.conns++
 	act.disarm()
 
-	runDone := act.run.done
+	target := act.run
 
 	act.proxies.Go(func() {
-		err := act.proxy(ctx, conn, runDone)
+		err := act.proxy(ctx, conn, target)
 
 		select {
 		case act.closed <- err:
@@ -468,7 +493,7 @@ func (act *activator) emit(event Event) {
 	}
 }
 
-func (act *activator) proxy(ctx context.Context, client net.Conn, runDone <-chan struct{}) error {
+func (act *activator) proxy(ctx context.Context, client net.Conn, target *run) error {
 	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
 
 	defer func() {
@@ -477,7 +502,7 @@ func (act *activator) proxy(ctx context.Context, client net.Conn, runDone <-chan
 		_ = client.Close()
 	}()
 
-	backend, err := act.connect(ctx, runDone)
+	backend, err := act.connect(ctx, target)
 	if errors.Is(err, errNoAccept) {
 		return err
 	}
@@ -503,27 +528,29 @@ func (act *activator) proxy(ctx context.Context, client net.Conn, runDone <-chan
 	return nil
 }
 
-func (act *activator) connect(ctx context.Context, runDone <-chan struct{}) (net.Conn, error) {
+func (act *activator) connect(ctx context.Context, target *run) (net.Conn, error) {
 	deadline := act.deps.Clock.Now().Add(act.deps.StartTimeout)
 
 	for {
-		conn, err := act.deps.Dial(ctx, act.part.Internal)
+		if target.ended() {
+			return nil, fmt.Errorf("%s: %w", act.part.Name, errGone)
+		}
+
+		conn, err := act.deps.Dial(ctx, target.address)
 		if err == nil {
 			return conn, nil
 		}
 
 		if !act.deps.Clock.Now().Before(deadline) {
-			return nil, fmt.Errorf("%s %w after %v: %w", act.part.Internal, errNoAccept, act.deps.StartTimeout, err)
+			return nil, fmt.Errorf("%s %w after %v: %w", target.address, errNoAccept, act.deps.StartTimeout, err)
 		}
 
 		fire, stop := act.deps.Clock.Timer(RetryEvery)
 
 		select {
 		case <-fire:
-		case <-runDone:
+		case <-target.done:
 			stop()
-
-			return nil, fmt.Errorf("%s: %w", act.part.Name, errGone)
 		case <-ctx.Done():
 			stop()
 

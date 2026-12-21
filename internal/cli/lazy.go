@@ -27,8 +27,8 @@ type partRunner func(ctx context.Context, outputs partOutputs, feed stack.Feed) 
 
 // listening is a part whose server listens on the address of its state:
 // planned for that address, or, when lazy, started on the first connection
-// to it and stopped after idle, planned for a loopback address laraveld picks
-// once per run and proxies the public address to.
+// to it and stopped after idle, planned at each start for a free loopback
+// address laraveld proxies the public address to.
 type listening struct {
 	state rundir.Part
 	lazy  bool
@@ -56,22 +56,26 @@ func (l listening) runLazily(
 ) error {
 	out := outputs(l.state.Name)
 
-	port, err := portprobe.Probe(ctx, serve.DefaultHost, portprobe.AnyPort)
-	if err != nil {
-		return fmt.Errorf("%s: pick the port of the lazy server: %w", l.state.Name, err)
-	}
-
-	server := serve.Listen{Host: serve.DefaultHost, Port: port}
-	inner := plan(server)
-
 	out.Statusf("lazy on %s, starts on the first connection, stops after %s idle", l.where(), l.idle)
 
 	events := newEventSink(out)
-	err = lazy.Serve(ctx, lazy.Part{
-		Name:     l.state.Name,
-		Public:   l.state.Address(),
-		Internal: server.Address(),
-		Run:      func(ctx context.Context, feed stack.Feed) error { return inner(ctx, outputs, feed) },
+	err := lazy.Serve(ctx, lazy.Part{
+		Name:   l.state.Name,
+		Public: l.state.Address(),
+		Plan: func(ctx context.Context) (lazy.Server, error) {
+			port, err := portprobe.Probe(ctx, serve.DefaultHost, portprobe.AnyPort)
+			if err != nil {
+				return lazy.Server{}, fmt.Errorf("pick the port of the lazy server: %w", err)
+			}
+
+			listen := serve.Listen{Host: serve.DefaultHost, Port: port}
+			run := plan(listen)
+
+			return lazy.Server{
+				Address: listen.Address(),
+				Run:     func(ctx context.Context, feed stack.Feed) error { return run(ctx, outputs, feed) },
+			}, nil
+		},
 	}, lazy.Deps{
 		Listen:       lazy.Listen,
 		Dial:         lazy.Dial,

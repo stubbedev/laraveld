@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/rundir"
 	"github.com/stubbedev/laraveld/internal/serve"
 	"github.com/stubbedev/laraveld/internal/supervise"
+	"github.com/stubbedev/laraveld/internal/testfs"
 	"github.com/stubbedev/laraveld/internal/testnet"
 	"github.com/stubbedev/laraveld/internal/testwait"
 )
@@ -24,6 +26,7 @@ import (
 const (
 	echoServerEnv  = "LARAVELD_TEST_ECHO_SERVER_PORT"
 	echoServerTest = "TestHelperEchoServer"
+	echoAddrFile   = "echo-server-address"
 	lazyName       = "echo"
 	lazyPing       = "ping"
 )
@@ -45,6 +48,8 @@ func TestHelperEchoServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	testfs.Write(t, echoAddrFile, listener.Addr().String())
 
 	for {
 		conn, err := listener.Accept()
@@ -155,6 +160,36 @@ func TestUpStartsALazyProcessOnTheFirstConnection(t *testing.T) {
 	}
 
 	testwait.Gone(t, second.PID)
+}
+
+func TestUpStartsALazyProcessWhoseLastPortWasTakenWhileIdle(t *testing.T) {
+	t.Parallel()
+
+	app, port := lazyApp(t)
+	live := app.up(t, jsonArg, "--"+onlyFlag, lazyName)
+
+	requireEvent(t, live, supervise.Kind(lazy.Idle))
+	echoThrough(t, port)
+	requireEvent(t, live, supervise.Kind(lazy.Waking))
+	requireEvent(t, live, supervise.Started)
+	requireEvent(t, live, supervise.Stopped)
+	requireEvent(t, live, supervise.Kind(lazy.Idle))
+
+	taken, err := os.ReadFile(filepath.Join(app.root, echoAddrFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := lazy.Listen(t.Context(), string(taken))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = other.Close() })
+
+	echoThrough(t, port)
+	requireEvent(t, live, supervise.Kind(lazy.Waking))
+	requireEvent(t, live, supervise.Started)
 }
 
 func TestProcessPortReadsItsEnvKeyWithPortAsTheDefault(t *testing.T) {

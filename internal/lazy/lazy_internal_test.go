@@ -36,14 +36,18 @@ type harness struct {
 	served chan error
 }
 
-func serveLazily(t *testing.T, internal string, runner stack.Runner, feed stack.Feed) *harness {
+func always(address string, runner stack.Runner) func(context.Context) (Server, error) {
+	return func(context.Context) (Server, error) { return Server{Address: address, Run: runner}, nil }
+}
+
+func serveLazily(t *testing.T, plan func(context.Context) (Server, error), feed stack.Feed) *harness {
 	t.Helper()
 
-	return serveWithin(t, internal, runner, feed, StartTimeout)
+	return serveWithin(t, plan, feed, StartTimeout)
 }
 
 func serveWithin(
-	t *testing.T, internal string, runner stack.Runner, feed stack.Feed, startTimeout time.Duration,
+	t *testing.T, plan func(context.Context) (Server, error), feed stack.Feed, startTimeout time.Duration,
 ) *harness {
 	t.Helper()
 
@@ -66,7 +70,7 @@ func serveWithin(
 	}
 
 	go func() {
-		lazy.served <- Serve(ctx, Part{Name: partName, Public: lazy.public, Internal: internal, Run: runner}, deps, feed)
+		lazy.served <- Serve(ctx, Part{Name: partName, Public: lazy.public, Plan: plan}, deps, feed)
 	}()
 
 	t.Cleanup(func() {
@@ -220,7 +224,7 @@ func TestServeStartsOnTheFirstConnectionAndProxies(t *testing.T) {
 	t.Parallel()
 
 	server := newEchoServer(t)
-	lazy := serveLazily(t, server.address, server.run, stack.Feed{Changes: nil, Restarts: nil})
+	lazy := serveLazily(t, always(server.address, server.run), stack.Feed{Changes: nil, Restarts: nil})
 
 	if len(server.starts) != 0 {
 		t.Fatal("the part started before any connection")
@@ -242,7 +246,7 @@ func TestServeStopsAfterIdleAndStartsAgain(t *testing.T) {
 	t.Parallel()
 
 	server := newEchoServer(t)
-	lazy := serveLazily(t, server.address, server.run, stack.Feed{Changes: nil, Restarts: nil})
+	lazy := serveLazily(t, always(server.address, server.run), stack.Feed{Changes: nil, Restarts: nil})
 
 	conn := lazy.dial(t)
 	lazy.expect(t, Waking)
@@ -271,11 +275,71 @@ func TestServeStopsAfterIdleAndStartsAgain(t *testing.T) {
 	}
 }
 
+func TestServeProxiesToTheAddressPlannedForEachStart(t *testing.T) {
+	t.Parallel()
+
+	servers := []*echoServer{newEchoServer(t), newEchoServer(t)}
+	planned := make(chan Server, len(servers))
+
+	for _, server := range servers {
+		planned <- Server{Address: server.address, Run: server.run}
+	}
+
+	plan := func(context.Context) (Server, error) { return <-planned, nil }
+	lazy := serveLazily(t, plan, stack.Feed{Changes: nil, Restarts: nil})
+
+	for _, server := range servers {
+		conn := lazy.dial(t)
+		lazy.expect(t, Waking)
+		echo(t, conn)
+
+		if len(server.starts) != 1 {
+			t.Fatalf("the server planned for this start ran %d times, want once", len(server.starts))
+		}
+
+		_ = conn.Close()
+
+		lazy.clock.Next(t, idle).Fire()
+		lazy.expect(t, Idle)
+	}
+}
+
+func TestServeReportsAStartThatCannotBePlannedAndPlansTheNext(t *testing.T) {
+	t.Parallel()
+
+	server := newEchoServer(t)
+	refused := false
+
+	plan := func(context.Context) (Server, error) {
+		if !refused {
+			refused = true
+
+			return Server{Address: server.address, Run: server.run}, errGaveUp
+		}
+
+		return Server{Address: server.address, Run: server.run}, nil
+	}
+	lazy := serveLazily(t, plan, stack.Feed{Changes: nil, Restarts: nil})
+
+	conn := lazy.dial(t)
+	lazy.expect(t, Waking)
+
+	if ended := lazy.expect(t, Idle); ended.Error != errGaveUp.Error() {
+		t.Errorf("idle event %v, want error=%v", ended, errGaveUp)
+	}
+
+	closedByPeer(t, conn)
+
+	again := lazy.dial(t)
+	lazy.expect(t, Waking)
+	echo(t, again)
+}
+
 func TestServeKeepsRunningWhileAConnectionIsOpen(t *testing.T) {
 	t.Parallel()
 
 	server := newEchoServer(t)
-	lazy := serveLazily(t, server.address, server.run, stack.Feed{Changes: nil, Restarts: nil})
+	lazy := serveLazily(t, always(server.address, server.run), stack.Feed{Changes: nil, Restarts: nil})
 
 	kept := lazy.dial(t)
 	lazy.expect(t, Waking)
@@ -298,7 +362,7 @@ func TestServeConnectionWhileStoppingWaitsAndStartsAgain(t *testing.T) {
 
 	server := newEchoServer(t)
 	server.hold = make(chan struct{})
-	lazy := serveLazily(t, server.address, server.run, stack.Feed{Changes: nil, Restarts: nil})
+	lazy := serveLazily(t, always(server.address, server.run), stack.Feed{Changes: nil, Restarts: nil})
 
 	conn := lazy.dial(t)
 	lazy.expect(t, Waking)
@@ -336,7 +400,7 @@ func TestServeClosesWaitingConnectionsWhenThePartGivesUp(t *testing.T) {
 
 		return errGaveUp
 	}
-	lazy := serveLazily(t, testnet.FreeAddr(t), gaveUp, stack.Feed{Changes: nil, Restarts: nil})
+	lazy := serveLazily(t, always(testnet.FreeAddr(t), gaveUp), stack.Feed{Changes: nil, Restarts: nil})
 
 	conn := lazy.dial(t)
 	lazy.expect(t, Waking)
@@ -363,7 +427,12 @@ func TestServeClosesAConnectionAfterTheStartTimeout(t *testing.T) {
 
 		return nil
 	}
-	lazy := serveWithin(t, testnet.FreeAddr(t), silent, stack.Feed{Changes: nil, Restarts: nil}, tries*RetryEvery)
+	lazy := serveWithin(
+		t,
+		always(testnet.FreeAddr(t), silent),
+		stack.Feed{Changes: nil, Restarts: nil},
+		tries*RetryEvery,
+	)
 
 	conn := lazy.dial(t)
 	lazy.expect(t, Waking)
@@ -385,7 +454,7 @@ func TestServeEndClosesEverything(t *testing.T) {
 	t.Parallel()
 
 	server := newEchoServer(t)
-	lazy := serveLazily(t, server.address, server.run, stack.Feed{Changes: nil, Restarts: nil})
+	lazy := serveLazily(t, always(server.address, server.run), stack.Feed{Changes: nil, Restarts: nil})
 
 	conn := lazy.dial(t)
 	lazy.expect(t, Waking)
@@ -415,7 +484,7 @@ func TestServeFeedsOnlyARunningPart(t *testing.T) {
 	changes := make(chan watch.Batch)
 	restarts := make(chan stack.Restart)
 	server := newEchoServer(t)
-	lazy := serveLazily(t, server.address, server.run, stack.Feed{Changes: changes, Restarts: restarts})
+	lazy := serveLazily(t, always(server.address, server.run), stack.Feed{Changes: changes, Restarts: restarts})
 
 	send(t, changes, watchtest.Batch("app/dropped.php"))
 

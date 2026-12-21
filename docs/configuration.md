@@ -70,8 +70,8 @@ schema the files are validated against,
 `serve.lazy`, `ws.lazy` and `processes.<name>.lazy` make a part start on the
 first connection to its port instead of at once. laraveld holds the part's
 public port itself; the first connection starts the server on a free loopback
-port picked once per run (a restarted server comes back on the same one) and
-every connection is proxied to it at the TCP level, so TLS, websockets and
+port picked for that start (a server restarted while it runs comes back on the
+same one, a start after idling picks another) and every connection is proxied to it at the TCP level, so TLS, websockets and
 HTTP/2 pass through untouched. A connection waits up to 2m for the server to
 accept. Once no connection has been open for `idle` (default `10m`), the server
 is stopped and the part is `idle` again; the next connection starts it. While
