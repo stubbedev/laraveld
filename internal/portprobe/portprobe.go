@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"syscall"
 )
@@ -25,6 +26,11 @@ var errNotTCP = errors.New("is not a TCP address")
 // the port bound after Probe returns, until the child's exec had released it.
 func Probe(ctx context.Context, host string, port int) (int, error) {
 	address := net.JoinHostPort(host, strconv.Itoa(port))
+
+	err := finishUnlockedFork()
+	if err != nil {
+		return 0, fmt.Errorf("probe %s: %w", address, err)
+	}
 
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
@@ -46,4 +52,21 @@ func Probe(ctx context.Context, host string, port int) (int, error) {
 	}
 
 	return bound.Port, nil
+}
+
+// finishUnlockedFork makes package os run its one-time check of pidfd support
+// now, or waits for it. The first os.StartProcess of a process otherwise runs
+// it, and it clones a child without holding syscall.ForkLock.
+func finishUnlockedFork() error {
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		return fmt.Errorf("find the own process: %w", err)
+	}
+
+	err = self.Release()
+	if err != nil {
+		return fmt.Errorf("release the own process: %w", err)
+	}
+
+	return nil
 }
