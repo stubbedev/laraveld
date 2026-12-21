@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
+	"github.com/stubbedev/laraveld/internal/testwait"
 )
 
 func TestLaravelDefaultsRules(t *testing.T) {
@@ -124,6 +126,87 @@ func TestFSDPatternsMatchRules(t *testing.T) {
 	}
 }
 
+func TestFSDPatternsAreLiteral(t *testing.T) {
+	t.Parallel()
+
+	parsed, err := parseRules([]string{"app/[x]{y}", "a*b?"}, []string{"app/[x]{y}/c*", "*.l[o]g"})
+	if err != nil {
+		t.Fatalf("parseRules = %v", err)
+	}
+
+	if got, want := parsed.fsdPaths(), []string{`app/\[x\]\{y\}`, `a\*b\?`}; !slices.Equal(got, want) {
+		t.Errorf("fsdPaths = %q, want %q", got, want)
+	}
+
+	want := []string{`app/\[x\]\{y\}/c\*`, `app/\[x\]\{y\}/c\*/**`, `**/*.l\[o\]g`}
+	if got := parsed.fsdExcludes(); !slices.Equal(got, want) {
+		t.Errorf("fsdExcludes = %q, want %q", got, want)
+	}
+}
+
+func testSource(t *testing.T, include ...string) *fsdSource {
+	t.Helper()
+
+	parsed, err := parseRules(include, []string{cacheDir})
+	if err != nil {
+		t.Fatalf("parseRules = %v", err)
+	}
+
+	return &fsdSource{
+		root:     t.TempDir(),
+		rules:    parsed,
+		debounce: testDebounce,
+		watcher:  nil,
+		changes:  make(chan []string),
+		done:     make(chan struct{}),
+		closing:  sync.Once{},
+		err:      nil,
+	}
+}
+
+func TestOverflowReportsEveryInclude(t *testing.T) {
+	t.Parallel()
+
+	source := testSource(t, appDir, viewsDir, laravel.DotEnv)
+	errs := make(chan error, 1)
+
+	errs <- fmt.Errorf("queue: %w", fsd.ErrOverflow)
+
+	go source.forward(nil, errs)
+	defer close(source.done)
+
+	got, ok := testwait.Receive(t, source.changes)
+	if want := []string{appDir, viewsDir, laravel.DotEnv}; !ok || !slices.Equal(got, want) {
+		t.Errorf("changes after overflow = %q (open %t), want %q", got, ok, want)
+	}
+
+	err := source.Err()
+	if err != nil {
+		t.Errorf("Err after overflow = %v, want nil", err)
+	}
+}
+
+func TestOtherWatchErrorsEndTheSource(t *testing.T) {
+	t.Parallel()
+
+	source := testSource(t, appDir)
+	errs := make(chan error, 1)
+
+	errs <- errWatchFailed
+
+	go source.forward(nil, errs)
+
+	got, ok := testwait.Receive(t, source.changes)
+	if ok {
+		t.Fatalf("changes = %q, want the channel closed", got)
+	}
+
+	err := source.Err()
+	if !errors.Is(err, errWatchFailed) {
+		t.Errorf("Err = %v, want %v", err, errWatchFailed)
+	}
+}
+
 func TestWatchErrorNamesTheLimit(t *testing.T) {
 	t.Parallel()
 
@@ -133,7 +216,6 @@ func TestWatchErrorNamesTheLimit(t *testing.T) {
 	}{
 		{cause: syscall.ENOSPC, hint: "fs.inotify.max_user_watches"},
 		{cause: syscall.EMFILE, hint: "ulimit -n"},
-		{cause: fsd.ErrOverflow, hint: "fs.inotify.max_queued_events"},
 	}
 
 	for _, limit := range cases {

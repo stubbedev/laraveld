@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"syscall"
-
-	"github.com/stubbedev/fsd"
 )
 
 type limitHint struct {
@@ -24,10 +22,6 @@ func limitHints() []limitHint {
 			cause: syscall.EMFILE,
 			hint: "out of file descriptors: raise the open file limit (ulimit -n), " +
 				"and on Linux fs.inotify.max_user_instances",
-		},
-		{
-			cause: fsd.ErrOverflow,
-			hint:  "event queue overflowed: raise fs.inotify.max_queued_events",
 		},
 	}
 }

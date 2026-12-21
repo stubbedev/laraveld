@@ -334,7 +334,7 @@ func openSource(parsed settings) (*fsdSource, error) {
 		err:      nil,
 	}
 
-	go opened.forward()
+	go opened.forward(watcher.Events(), watcher.Errors())
 
 	return opened, nil
 }
@@ -358,11 +358,8 @@ func (s *fsdSource) Close() error {
 	return err
 }
 
-func (s *fsdSource) forward() {
+func (s *fsdSource) forward(events <-chan fsd.Event, errs <-chan error) {
 	defer close(s.changes)
-
-	events := s.watcher.Events()
-	errs := s.watcher.Errors()
 
 	for events != nil || errs != nil {
 		select {
@@ -395,6 +392,10 @@ func (s *fsdSource) forward() {
 func (s *fsdSource) fail(err error) bool {
 	if err == nil {
 		return true
+	}
+
+	if errors.Is(err, fsd.ErrOverflow) {
+		return s.send(s.rules.affected(rootRel))
 	}
 
 	s.err = watchError("read events for", s.root, err)

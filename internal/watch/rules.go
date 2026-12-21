@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/stubbedev/fsd"
 )
 
 const (
@@ -149,7 +151,7 @@ func (r rules) affected(rel string) []string {
 func (r rules) fsdPaths() []string {
 	paths := make([]string, len(r.include))
 	for i, include := range r.include {
-		paths[i] = escapeGlob(include)
+		paths[i] = fsd.Literal(include)
 	}
 
 	return paths
@@ -159,27 +161,13 @@ func (r rules) fsdExcludes() []string {
 	excludes := make([]string, 0, len(r.excludePrefix)*2+len(r.excludeSuffix))
 
 	for _, prefix := range r.excludePrefix {
-		escaped := escapeGlob(prefix)
+		escaped := fsd.Literal(prefix)
 		excludes = append(excludes, escaped, escaped+"/**")
 	}
 
 	for _, suffix := range r.excludeSuffix {
-		excludes = append(excludes, "**/*"+escapeGlob(suffix))
+		excludes = append(excludes, "**/*"+fsd.Literal(suffix))
 	}
 
 	return excludes
-}
-
-func escapeGlob(name string) string {
-	var escaped strings.Builder
-
-	for _, r := range name {
-		if strings.ContainsRune(`*?[]{}`, r) || r == '\\' {
-			escaped.WriteByte('\\')
-		}
-
-		escaped.WriteRune(r)
-	}
-
-	return escaped.String()
 }
