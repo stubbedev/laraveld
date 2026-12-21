@@ -18,10 +18,6 @@ import (
 	"github.com/stubbedev/phpkit/phpfile"
 )
 
-// PackagesCacheFile is Laravel's cached package manifest, the providers
-// package discovery found, relative to the app root.
-const PackagesCacheFile = bootstrapCacheDir + "packages.php"
-
 // BootstrapProvidersFile lists the app's own service providers (Laravel 11+),
 // relative to the app root.
 const BootstrapProvidersFile = "bootstrap/providers.php"
@@ -29,7 +25,6 @@ const BootstrapProvidersFile = "bootstrap/providers.php"
 const (
 	mergeConfigMethod    = "mergeConfigFrom"
 	bootMethod           = "boot"
-	packagesCacheEnv     = "APP_PACKAGES_CACHE"
 	installedManifest    = "installed.json"
 	composerVendorSubdir = "composer"
 
@@ -132,22 +127,18 @@ func (p *Project) loadVendorPackages(manifest string) (*vendorPackages, error) {
 		return nil, fmt.Errorf("read the installed packages of %s: %w", p.root, err)
 	}
 
-	return &vendorPackages{autoload: autoload, framework: frameworkDir(installed), installed: manifest}, nil
-}
-
-func frameworkDir(installed []composer.Package) string {
-	i := slices.IndexFunc(installed, func(pkg composer.Package) bool { return pkg.Name == FrameworkPackage })
-	if i < 0 {
-		return ""
+	framework, err := phplaravel.FrameworkDir(installed)
+	if err != nil && !errors.Is(err, phplaravel.ErrNotLaravel) {
+		return nil, fmt.Errorf("find laravel/framework among the installed packages of %s: %w", p.root, err)
 	}
 
-	return installed[i].Dir
+	return &vendorPackages{autoload: autoload, framework: framework, installed: manifest}, nil
 }
 
 func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
 	processOnly := environment{process: p.env.process, files: nil}
 
-	manifest := p.cachePath(processOnly, packagesCacheEnv, PackagesCacheFile)
+	manifest := phplaravel.PackagesCachePath(p.root, processOnly.lookup)
 	if !isFile(manifest) {
 		manifest = vendor.installed
 	}
@@ -242,15 +233,15 @@ type providerReader struct {
 
 func (p *Project) providerReader(file *phpfile.File, path string) providerReader {
 	eval := p.eval
-	eval.File = path
+	eval.File = consteval.StringValue(path)
 	eval.Functions = maps.Clone(eval.Functions)
 	delete(eval.Functions, consteval.FunctionKey(envFunction))
 
 	return providerReader{file: file, path: path, eval: eval}
 }
 
-func (r providerReader) interpreter() *consteval.Interpreter {
-	return consteval.NewInterpreter(r.file.Src, r.file.Names, r.eval)
+func (r providerReader) evaluator() consteval.Evaluator {
+	return consteval.New(r.file.Src, r.file.Names, r.eval)
 }
 
 func (r providerReader) class(class ast.ClassDecl) []configMerge {
@@ -276,8 +267,8 @@ func (r providerReader) class(class ast.ClassDecl) []configMerge {
 	return merges
 }
 
-func (r providerReader) interpreterAt(method ast.Method, offset uint32) *consteval.Interpreter {
-	eval := r.interpreter()
+func (r providerReader) evaluatorAt(method ast.Method, offset uint32) consteval.Evaluator {
+	eval := r.evaluator()
 
 	for _, stmt := range method.Body().Stmts().All() {
 		if stmt.Span().Start >= offset {
@@ -320,7 +311,7 @@ func (r providerReader) mergeCalls(method ast.Method, boot bool) []configMerge {
 			return true
 		}
 
-		eval := r.interpreterAt(method, call.Span().Start)
+		eval := r.evaluatorAt(method, call.Span().Start)
 		path, key := eval.Eval(args[0]), eval.Eval(args[1])
 
 		keyText, isKey := key.Text()
@@ -381,7 +372,7 @@ func (r providerReader) packageToolsPackage(method ast.Method) packageToolsPacka
 	})
 
 	pkg := packageToolsPackage{name: "", configs: nil}
-	eval := r.interpreter()
+	eval := r.evaluator()
 
 	for _, call := range calls {
 		args, plain := plainArgs(call.Args())
@@ -393,7 +384,7 @@ func (r providerReader) packageToolsPackage(method ast.Method) packageToolsPacka
 				pkg.name = name
 			}
 		case r.file.Is(call.Name(), packageToolsConfig):
-			pkg.configs = pkg.configFileNames(args, eval)
+			pkg.configs = pkg.configFileNames(args, &eval)
 		default:
 		}
 	}
@@ -410,7 +401,7 @@ func (pkg packageToolsPackage) shortName() string {
 	return pkg.name
 }
 
-func (pkg packageToolsPackage) configFileNames(args []ast.Expr, eval *consteval.Interpreter) []string {
+func (pkg packageToolsPackage) configFileNames(args []ast.Expr, eval *consteval.Evaluator) []string {
 	if len(args) == 0 {
 		return []string{pkg.shortName()}
 	}
@@ -430,7 +421,7 @@ func (pkg packageToolsPackage) configFileNames(args []ast.Expr, eval *consteval.
 func (r providerReader) configWrites(within ast.Node) []configMerge {
 	var writes []configMerge
 
-	eval := r.interpreter()
+	eval := r.evaluator()
 
 	ast.Walk(within, func(node ast.Node) bool {
 		for _, key := range r.writtenConfigKeys(node) {

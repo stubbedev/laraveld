@@ -118,7 +118,7 @@ func New(root string, opts Options) (*Project, error) {
 		cache:   cache,
 		envFile: SelectEnvFile(root, opts.EnvName, processEnv),
 		env:     environment{process: processEnv, files: nil},
-		eval:    consteval.Options{File: "", Functions: nil, Constant: nil},
+		eval:    consteval.Options{File: consteval.UnknownValue(), Functions: nil, Constant: nil},
 		config:  newConfigMemo(),
 	}
 

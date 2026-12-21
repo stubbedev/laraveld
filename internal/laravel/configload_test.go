@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	phplaravel "github.com/stubbedev/phpkit/laravel"
+
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
 )
@@ -138,7 +140,7 @@ func TestConfigFollowsLaravelsPackageDiscovery(t *testing.T) {
 		},
 		{
 			name:  "the cached package manifest",
-			files: laraveltest.Files{laravel.PackagesCacheFile: packagesManifest},
+			files: laraveltest.Files{phplaravel.PackagesCache: packagesManifest},
 			want:  []string{appConfigName, widgetsConfigName},
 		},
 		{

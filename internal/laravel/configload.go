@@ -129,7 +129,7 @@ func (p *Project) cachedConfigFile() (string, bool) {
 	processOnly := environment{process: p.env.process, files: nil}
 
 	for _, env := range []environment{processOnly, p.env} {
-		path := p.cachePath(env, ConfigCacheEnv, ConfigCacheFile)
+		path := p.configCachePath(env)
 		if isFile(path) {
 			return path, true
 		}
@@ -138,10 +138,10 @@ func (p *Project) cachedConfigFile() (string, bool) {
 	return "", false
 }
 
-func (p *Project) cachePath(env environment, key, file string) string {
-	value, set := env.value(key)
+func (p *Project) configCachePath(env environment) string {
+	value, set := env.value(ConfigCacheEnv)
 	if !set || value.Kind() == consteval.Null {
-		return p.Path(file)
+		return p.Path(ConfigCacheFile)
 	}
 
 	path, _ := value.StringCast()
