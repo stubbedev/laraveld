@@ -14,7 +14,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
-	github.com/stubbedev/phpkit v0.0.0-20261221054745-598bf2d1ab2d
+	github.com/stubbedev/phpkit v0.0.0-20261221061451-58293f0a459a
 	github.com/toon-format/toon-go v1.0.1
 	go.yaml.in/yaml/v3 v3.0.4
 	golang.org/x/sys v0.51.0

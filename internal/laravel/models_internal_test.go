@@ -195,3 +195,27 @@ class UserSort extends Sort
 		t.Errorf("models = %v; want none", got)
 	}
 }
+
+func TestScanModelsListsTheReadableCastsOfAPartlyReadableArray(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testfs.Mkdir(t, filepath.Join(dir, "app", "Models"))
+	testfs.Write(t, filepath.Join(dir, "app", "Models", "Parcel.php"), `<?php
+namespace App\Models;
+use Illuminate\Database\Eloquent\Model;
+class Parcel extends Model
+{
+    protected $casts = ['weight' => 'float', ...Shipment::CASTS];
+    protected function casts(): array
+    {
+        return ['sent_on' => 'date', ...parent::casts()];
+    }
+}
+`)
+
+	want := map[string]string{"weight": "float", "sent_on": "date"}
+	if parcel := mustFindModel(t, scanModelsByName(t, dir), "Parcel"); !reflect.DeepEqual(parcel.Casts, want) {
+		t.Errorf("Parcel casts = %v; want %v", parcel.Casts, want)
+	}
+}
