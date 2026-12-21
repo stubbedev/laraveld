@@ -12,6 +12,7 @@ import (
 
 	"github.com/stubbedev/phpkit/ast"
 	"github.com/stubbedev/phpkit/consteval"
+	phplaravel "github.com/stubbedev/phpkit/laravel"
 	"github.com/stubbedev/phpkit/phpfile"
 )
 
@@ -19,18 +20,8 @@ import (
 // that builds the Application (Laravel 11+).
 const BootstrapAppFile = "bootstrap/app.php"
 
-const bootstrapCacheDir = "bootstrap/cache/"
-
-// ConfigCacheFile is where `php artisan config:cache` writes the app's whole
-// config, relative to the app root, unless ConfigCacheEnv moves it.
-const ConfigCacheFile = bootstrapCacheDir + "config.php"
-
-// ConfigCacheEnv names the variable that moves ConfigCacheFile.
-const ConfigCacheEnv = "APP_CONFIG_CACHE"
-
 const (
 	dontMergeFrameworkConfigMethod = "dontMergeFrameworkConfiguration"
-	absoluteCachePrefixes          = `/\`
 )
 
 type configFile struct {
@@ -129,27 +120,13 @@ func (p *Project) cachedConfigFile() (string, bool) {
 	processOnly := environment{process: p.env.process, files: nil}
 
 	for _, env := range []environment{processOnly, p.env} {
-		path := p.configCachePath(env)
+		path := phplaravel.ConfigCachePath(p.root, env.lookup)
 		if isFile(path) {
 			return path, true
 		}
 	}
 
 	return "", false
-}
-
-func (p *Project) configCachePath(env environment) string {
-	value, set := env.value(ConfigCacheEnv)
-	if !set || value.Kind() == consteval.Null {
-		return p.Path(ConfigCacheFile)
-	}
-
-	path, _ := value.StringCast()
-	if path != "" && strings.ContainsRune(absoluteCachePrefixes, rune(path[0])) {
-		return path
-	}
-
-	return p.Path(path)
 }
 
 func (p *Project) resolveConfigName(name string) (consteval.Value, error) {

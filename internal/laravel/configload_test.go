@@ -30,7 +30,7 @@ func TestConfigReadsTheCachedConfigInsteadOfTheSources(t *testing.T) {
 	t.Parallel()
 
 	proj := skeleton(t, laraveltest.Files{
-		laravel.ConfigCacheFile:              cachedConfig,
+		phplaravel.ConfigCache:               cachedConfig,
 		laravel.AppConfigFile(appConfigName): sourceAppConfig,
 		laravel.AppConfigFile("extra"):       `<?php return ['only' => 'in the sources'];`,
 		laravel.DotEnv:                       "APP_NAME=FromEnv\n",
@@ -49,8 +49,8 @@ func TestConfigReadsTheCachedConfigInsteadOfTheSources(t *testing.T) {
 	}
 
 	paths, err := proj.ConfigLookupPaths(appConfigName)
-	if err != nil || !slices.Equal(paths.Files(), []string{laravel.ConfigCacheFile}) {
-		t.Errorf("ConfigLookupPaths(app).Files() = %v, %v; want [%s]", paths.Files(), err, laravel.ConfigCacheFile)
+	if err != nil || !slices.Equal(paths.Files(), []string{phplaravel.ConfigCache}) {
+		t.Errorf("ConfigLookupPaths(app).Files() = %v, %v; want [%s]", paths.Files(), err, phplaravel.ConfigCache)
 	}
 }
 
@@ -67,11 +67,11 @@ func TestConfigFindsTheCachedConfigWhereAppConfigCacheSays(t *testing.T) {
 	}{
 		{
 			name: "process environment", dotEnv: "",
-			process: map[string]string{laravel.ConfigCacheEnv: relocated}, want: cachedName,
+			process: map[string]string{phplaravel.ConfigCacheVariable: relocated}, want: cachedName,
 		},
-		{name: ".env", dotEnv: laravel.ConfigCacheEnv + "=" + relocated + "\n", process: nil, want: cachedName},
+		{name: ".env", dotEnv: phplaravel.ConfigCacheVariable + "=" + relocated + "\n", process: nil, want: cachedName},
 		{
-			name: "elsewhere", dotEnv: laravel.ConfigCacheEnv + "=storage/missing.php\n",
+			name: "elsewhere", dotEnv: phplaravel.ConfigCacheVariable + "=storage/missing.php\n",
 			process: nil, want: "Source",
 		},
 	}
