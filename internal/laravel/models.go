@@ -3,6 +3,7 @@ package laravel
 import (
 	"bytes"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -56,6 +57,10 @@ type Model struct {
 	Casts     map[string]string `json:"casts,omitempty"`
 	Relations []Relation        `json:"relations,omitempty"`
 	Factory   string            `json:"factory,omitempty"`
+}
+
+func (m Model) declaresEloquent() bool {
+	return m.Table != "" || m.Fillable != nil || m.Guarded != nil || m.Casts != nil || len(m.Relations) > 0
 }
 
 type scannedClass struct {
@@ -205,11 +210,12 @@ func scanClass(file *phpfile.File, class ast.ClassDecl, rel string) (scannedClas
 		parent = resolved.Name
 	}
 
-	read, isModel := phplaravel.ModelOf(file, decl)
+	read, _ := phplaravel.ModelOf(file, decl, projectPHP)
+	model := newModel(name, parent, rel, read)
 
 	return scannedClass{
-		model:   newModel(name, parent, rel, read),
-		isModel: isModel || modelish(written) || modelish(parent),
+		model:   model,
+		isModel: model.declaresEloquent() || modelish(written) || modelish(parent),
 	}, true
 }
 
@@ -229,8 +235,19 @@ func newModel(class, parent, rel string, read phplaravel.Model) Model {
 	return Model{
 		Name: strings.Clone(short), Namespace: strings.Clone(namespace), Class: strings.Clone(class), File: rel,
 		Extends: strings.Clone(parent), Table: read.Table, Fillable: read.Fillable, Guarded: read.Guarded,
-		Casts: read.Casts, Relations: relations, Factory: "",
+		Casts: mergedCasts(read.Casts, read.MethodCasts), Relations: relations, Factory: "",
 	}
+}
+
+func mergedCasts(property, method map[string]string) map[string]string {
+	if property == nil {
+		return method
+	}
+
+	merged := maps.Clone(property)
+	maps.Copy(merged, method)
+
+	return merged
 }
 
 func modelish(extends string) bool {

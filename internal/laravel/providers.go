@@ -53,7 +53,8 @@ type configMerge struct {
 type vendorPackages struct {
 	autoload  *composer.Autoload
 	framework string
-	installed string
+	installed []composer.Package
+	manifest  string
 }
 
 type packageToolsPackage struct {
@@ -132,7 +133,7 @@ func (p *Project) loadVendorPackages(manifest string) (*vendorPackages, error) {
 		return nil, fmt.Errorf("find laravel/framework among the installed packages of %s: %w", p.root, err)
 	}
 
-	return &vendorPackages{autoload: autoload, framework: framework, installed: manifest}, nil
+	return &vendorPackages{autoload: autoload, framework: framework, installed: installed, manifest: manifest}, nil
 }
 
 func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
@@ -140,11 +141,11 @@ func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
 
 	manifest := phplaravel.PackagesCachePath(p.root, processOnly.lookup)
 	if !isFile(manifest) {
-		manifest = vendor.installed
+		manifest = vendor.manifest
 	}
 
 	providers, err := loadCached(p.cache, manifest, func([]byte) ([]string, error) {
-		return phplaravel.Providers(hostfs.OS(), vendor.autoload, processOnly.lookup)
+		return phplaravel.ProvidersWith(hostfs.OS(), vendor.autoload, processOnly.lookup, vendor.installed)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the package providers of %s: %w", p.root, err)
@@ -163,9 +164,9 @@ func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
 }
 
 func texts(value consteval.Value) []string {
-	out := make([]string, 0, len(value.Items()))
+	out := make([]string, 0, value.Items().Len())
 
-	for _, item := range value.Items() {
+	for _, item := range value.Items().All() {
 		if text, isText := item.Value.Text(); isText {
 			out = append(out, text)
 		}

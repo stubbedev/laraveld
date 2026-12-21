@@ -152,3 +152,46 @@ class Product extends Model
 		t.Errorf("Product = %+v; want class App\\Models\\Product, table products, fillable [name]", product)
 	}
 }
+
+func TestScanModelsMergesTheCastsMethodOverTheProperty(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testfs.Mkdir(t, filepath.Join(dir, "app", "Models"))
+	testfs.Write(t, filepath.Join(dir, "app", "Models", "Order.php"), `<?php
+namespace App\Models;
+use Illuminate\Database\Eloquent\Model;
+class Order extends Model
+{
+    protected $casts = ['total' => 'integer', 'meta' => 'array'];
+    protected function casts(): array
+    {
+        return ['total' => 'float', 'paid_on' => 'date'];
+    }
+}
+`)
+
+	want := map[string]string{"total": "float", "meta": "array", "paid_on": "date"}
+	if order := mustFindModel(t, scanModelsByName(t, dir), "Order"); !reflect.DeepEqual(order.Casts, want) {
+		t.Errorf("Order casts = %v; want %v", order.Casts, want)
+	}
+}
+
+func TestScanModelsSkipsClassesThatShareOnlyMemberNamesWithModels(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testfs.Mkdir(t, filepath.Join(dir, "app", "Sorts"))
+	testfs.Write(t, filepath.Join(dir, "app", "Sorts", "UserSort.php"), `<?php
+namespace App\Sorts;
+class UserSort extends Sort
+{
+    const CREATED_AT = 'created_at';
+    protected Table $table;
+}
+`)
+
+	if got := scanModelsByName(t, dir); len(got) != 0 {
+		t.Errorf("models = %v; want none", got)
+	}
+}

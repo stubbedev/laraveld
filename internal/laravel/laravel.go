@@ -19,7 +19,6 @@ import (
 
 	"github.com/stubbedev/phpkit/consteval"
 	phplaravel "github.com/stubbedev/phpkit/laravel"
-	"github.com/stubbedev/phpkit/token"
 )
 
 // DefaultPHPBin is the php executable artisan runs under when Options.PHP is
@@ -118,8 +117,10 @@ func New(root string, opts Options) (*Project, error) {
 		cache:   cache,
 		envFile: SelectEnvFile(root, opts.EnvName, processEnv),
 		env:     environment{process: processEnv, files: nil},
-		eval:    consteval.Options{File: consteval.UnknownValue(), Functions: nil, Constant: nil},
-		config:  newConfigMemo(),
+		eval: consteval.Options{
+			File: consteval.UnknownValue(), Functions: nil, Constant: nil, IndexRule: configIndexRule(),
+		},
+		config: newConfigMemo(),
 	}
 
 	files, err := project.envFiles(opts.EnvName)
@@ -129,7 +130,7 @@ func New(root string, opts Options) (*Project, error) {
 
 	project.env.files = files
 	project.eval = phplaravel.Environment{
-		Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: token.Latest,
+		Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: projectPHP,
 	}.Options("")
 
 	return project, nil

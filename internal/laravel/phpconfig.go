@@ -352,9 +352,9 @@ func (p *Project) configName(name string) (consteval.Value, error) {
 func (layout *configLayout) names() []string {
 	if layout.cache != "" {
 		items := layout.cached.Items()
-		names := make([]string, 0, len(items))
+		names := make([]string, 0, items.Len())
 
-		for _, item := range items {
+		for _, item := range items.All() {
 			if name, known := item.Key.StringCast(); known {
 				names = append(names, name)
 			}

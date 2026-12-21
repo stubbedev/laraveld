@@ -8,6 +8,8 @@ import (
 
 const phpArrayString = "Array"
 
+func configIndexRule() consteval.IndexRule { return consteval.IndexRuleFor(projectPHP) }
+
 func lookup(value consteval.Value, key string) (consteval.Value, bool) {
 	if found, isSet := value.Lookup(key); isSet {
 		return found, true
@@ -21,13 +23,13 @@ func lookup(value consteval.Value, key string) (consteval.Value, bool) {
 }
 
 func emptyArray() consteval.Value {
-	array := consteval.NewArrayBuilder(0)
+	array := consteval.NewArrayBuilder(0, configIndexRule())
 
 	return array.Value()
 }
 
 func withItem(target consteval.Value, key string, value consteval.Value) consteval.Value {
-	array := consteval.NewArrayBuilderFrom(target)
+	array := consteval.NewArrayBuilderFrom(target, configIndexRule())
 	array.Set(consteval.StringValue(key), value)
 
 	return array.Value()
@@ -38,7 +40,7 @@ func mergedArrays(base, over consteval.Value) consteval.Value {
 		return consteval.UnknownValue()
 	}
 
-	array := consteval.NewArrayBuilder(len(base.Items()) + len(over.Items()))
+	array := consteval.NewArrayBuilder(base.Items().Len()+over.Items().Len(), configIndexRule())
 	array.Merge(base)
 	array.Merge(over)
 
@@ -74,13 +76,13 @@ func export(value consteval.Value) (any, bool) {
 	return nil, true
 }
 
-func exportItems(items []consteval.Item, certain bool) (any, bool) {
+func exportItems(items consteval.Items, certain bool) (any, bool) {
 	lossy := !certain
 
 	if isList(items) {
-		out := make([]any, len(items))
+		out := make([]any, items.Len())
 
-		for i, item := range items {
+		for i, item := range items.All() {
 			var itemLossy bool
 
 			out[i], itemLossy = export(item.Value)
@@ -90,9 +92,9 @@ func exportItems(items []consteval.Item, certain bool) (any, bool) {
 		return out, lossy
 	}
 
-	out := make(map[string]any, len(items))
+	out := make(map[string]any, items.Len())
 
-	for _, item := range items {
+	for _, item := range items.All() {
 		key, known := item.Key.StringCast()
 		if !known {
 			continue
@@ -106,8 +108,8 @@ func exportItems(items []consteval.Item, certain bool) (any, bool) {
 	return out, lossy
 }
 
-func isList(items []consteval.Item) bool {
-	for i, item := range items {
+func isList(items consteval.Items) bool {
+	for i, item := range items.All() {
 		if num, isInt := item.Key.Int(); !isInt || num != int64(i) {
 			return false
 		}

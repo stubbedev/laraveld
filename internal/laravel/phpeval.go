@@ -12,6 +12,8 @@ import (
 	"github.com/stubbedev/phpkit/token"
 )
 
+const projectPHP = token.Latest
+
 var (
 	errPHPSyntax        = errors.New("syntax error")
 	errConfigNoReturn   = errors.New("has no return statement")
@@ -21,7 +23,7 @@ var (
 func prepareProgram(path string, src []byte) (*consteval.Program, error) {
 	text := string(src)
 
-	tree, err := parser.Parse(text, token.Latest)
+	tree, err := parser.Parse(text, projectPHP)
 	if err != nil {
 		return nil, fmt.Errorf("parse %w", parser.FileError(path, err))
 	}
