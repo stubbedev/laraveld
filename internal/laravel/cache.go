@@ -37,6 +37,21 @@ func NewCache() *Cache {
 // while the file's modtime and size are unchanged. The cached value MUST be
 // treated as read-only by callers.
 func loadCached[T any](cache *Cache, path string, parse func([]byte) (T, error)) (T, error) {
+	return deriveCached(cache, path, func() (T, error) {
+		raw, err := os.ReadFile(path) //nolint:gosec // G304: reading the project's own files is the point
+		if err != nil {
+			var zero T
+
+			return zero, fmt.Errorf("load %s: %w", filepath.Base(path), err)
+		}
+
+		return parse(raw)
+	})
+}
+
+// deriveCached is loadCached for a result derive reads for itself, valid while
+// the file at path is unchanged.
+func deriveCached[T any](cache *Cache, path string, derive func() (T, error)) (T, error) {
 	var zero T
 
 	info, err := os.Stat(path)
@@ -59,12 +74,7 @@ func loadCached[T any](cache *Cache, path string, parse func([]byte) (T, error))
 		}
 	}
 
-	raw, err := os.ReadFile(path) //nolint:gosec // G304: reading the project's own files is the point
-	if err != nil {
-		return zero, fmt.Errorf("load %s: %w", filepath.Base(path), err)
-	}
-
-	val, err := parse(raw)
+	val, err := derive()
 	if err != nil {
 		return zero, err
 	}

@@ -96,7 +96,7 @@ func (p *Project) vendorPackages() (*vendorPackages, bool, error) {
 		return nil, false, nil
 	}
 
-	layout, err := loadCached(p.cache, composerManifest, func([]byte) (composer.Layout, error) {
+	layout, err := deriveCached(p.cache, composerManifest, func() (composer.Layout, error) {
 		return composer.Locate(composer.OSHost(), p.root)
 	})
 	if err != nil {
@@ -108,10 +108,10 @@ func (p *Project) vendorPackages() (*vendorPackages, bool, error) {
 		return nil, false, nil
 	}
 
-	vendor, err := loadCached(
+	vendor, err := deriveCached(
 		p.cache,
 		manifest,
-		func([]byte) (*vendorPackages, error) { return p.loadVendorPackages(manifest) },
+		func() (*vendorPackages, error) { return p.loadVendorPackages(manifest) },
 	)
 
 	return vendor, err == nil, err
@@ -144,7 +144,7 @@ func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
 		manifest = vendor.manifest
 	}
 
-	providers, err := loadCached(p.cache, manifest, func([]byte) ([]string, error) {
+	providers, err := deriveCached(p.cache, manifest, func() ([]string, error) {
 		return phplaravel.ProvidersWith(hostfs.OS(), vendor.autoload, processOnly.lookup, vendor.installed)
 	})
 	if err != nil {
