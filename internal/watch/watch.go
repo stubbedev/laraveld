@@ -1,7 +1,4 @@
-// Package watch reports changes below an app root as debounced batches,
-// watching included directories recursively through the platform's native
-// notification API: one inotify watch per directory on Linux, one FSEvents
-// stream for the whole root on macOS.
+// Package watch reports changes below an app root as debounced batches.
 package watch
 
 import (
@@ -13,7 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
+
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 )
@@ -302,4 +302,128 @@ func (s settings) rel(name string) (string, error) {
 	}
 
 	return filepath.ToSlash(rel), nil
+}
+
+type fsdSource struct {
+	settings
+
+	watcher *fsd.Watcher
+	changes chan []string
+	done    chan struct{}
+	closing sync.Once
+	err     error
+}
+
+func openSource(parsed settings) (*fsdSource, error) {
+	watcher, err := fsd.New(
+		fsd.WithBaseDir(parsed.root),
+		fsd.WithPaths(parsed.rules.fsdPaths()...),
+		fsd.WithExclude(parsed.rules.fsdExcludes()...),
+		fsd.WithDebounce(0),
+	)
+	if err != nil {
+		return nil, watchError("start watching", parsed.root, err)
+	}
+
+	opened := &fsdSource{
+		settings: parsed,
+		watcher:  watcher,
+		changes:  make(chan []string),
+		done:     make(chan struct{}),
+		closing:  sync.Once{},
+		err:      nil,
+	}
+
+	go opened.forward()
+
+	return opened, nil
+}
+
+func (s *fsdSource) Changes() <-chan []string { return s.changes }
+
+func (s *fsdSource) Err() error { return s.err }
+
+func (s *fsdSource) Close() error {
+	var err error
+
+	s.closing.Do(func() {
+		close(s.done)
+
+		err = s.watcher.Close()
+		if err != nil {
+			err = fmt.Errorf("watch: close watcher for %s: %w", s.root, err)
+		}
+	})
+
+	return err
+}
+
+func (s *fsdSource) forward() {
+	defer close(s.changes)
+
+	events := s.watcher.Events()
+	errs := s.watcher.Errors()
+
+	for events != nil || errs != nil {
+		select {
+		case <-s.done:
+			return
+		case err, ok := <-errs:
+			if !ok {
+				errs = nil
+
+				continue
+			}
+
+			if !s.fail(err) {
+				return
+			}
+		case event, ok := <-events:
+			if !ok {
+				events = nil
+
+				continue
+			}
+
+			if !s.send(s.convert(event)) {
+				return
+			}
+		}
+	}
+}
+
+func (s *fsdSource) fail(err error) bool {
+	if err == nil {
+		return true
+	}
+
+	s.err = watchError("read events for", s.root, err)
+
+	return false
+}
+
+func (s *fsdSource) send(paths []string) bool {
+	if len(paths) == 0 {
+		return true
+	}
+
+	select {
+	case s.changes <- paths:
+		return true
+	case <-s.done:
+		return false
+	}
+}
+
+func (s *fsdSource) convert(event fsd.Event) []string {
+	rel, err := s.rel(event.Path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+
+	if !s.rules.reported(rel) {
+		return nil
+	}
+
+	return []string{rel}
 }

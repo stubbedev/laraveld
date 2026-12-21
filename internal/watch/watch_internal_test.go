@@ -19,6 +19,7 @@ const (
 	burstSize    = 500
 	appDir       = "app"
 	viewsDir     = "resources/views"
+	cacheDir     = "app/cache"
 	firstFile    = "app/a.php"
 )
 
@@ -173,8 +174,8 @@ func TestNewDirectoriesAreReportedAndExcludesAreNot(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	mkdir(t, root, "app/cache/sub")
-	watched := startWatcher(t, appOptions(t, root, testDebounce, "app/cache", "*.log"))
+	mkdir(t, root, cacheDir+"/sub")
+	watched := startWatcher(t, appOptions(t, root, testDebounce, cacheDir, "*.log"))
 
 	writeFile(t, root, "app/new/deep/x.php")
 	writeFile(t, root, "app/new/debug.log")
@@ -184,7 +185,7 @@ func TestNewDirectoriesAreReportedAndExcludesAreNot(t *testing.T) {
 
 	seen := receiveAll(t, watched.out, "app/new/deep/x.php", "app/sentinel.php")
 	for _, path := range seen {
-		if strings.HasPrefix(path, "app/cache") || strings.HasSuffix(path, ".log") {
+		if strings.HasPrefix(path, cacheDir) || strings.HasSuffix(path, ".log") {
 			t.Errorf("excluded path %q reported", path)
 		}
 	}
@@ -291,4 +292,39 @@ func TestStartPublicChannel(t *testing.T) {
 	if !slices.Equal(got.Paths, []string{firstFile}) || got.Err != nil {
 		t.Errorf("batch = %+v, want app/a.php", got)
 	}
+}
+
+func TestChunkedWriteIsCoalesced(t *testing.T) {
+	t.Parallel()
+
+	const debounce = 300 * time.Millisecond
+
+	root := t.TempDir()
+	mkdir(t, root, appDir)
+	name := writeFile(t, root, firstFile)
+	watched := startWatcher(t, appOptions(t, root, debounce))
+
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0) //nolint:gosec // a file of the test's own temp dir
+	if err != nil {
+		t.Fatalf("open %s: %v", name, err)
+	}
+
+	for range 100 {
+		_, err = file.WriteString("chunk\n")
+		if err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	err = file.Close()
+	if err != nil {
+		t.Fatalf("close %s: %v", name, err)
+	}
+
+	got := receive(t, watched.out)
+	if !slices.Equal(got.Paths, []string{firstFile}) {
+		t.Errorf("chunked write batch = %q, want %q", got.Paths, firstFile)
+	}
+
+	assertQuiet(t, watched.out, 2*debounce)
 }

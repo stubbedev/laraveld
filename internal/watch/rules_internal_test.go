@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/fsd"
+
 	"github.com/stubbedev/laraveld/internal/laravel"
 )
 
@@ -104,6 +106,24 @@ func TestStartRejectsInvalidOptions(t *testing.T) {
 	}
 }
 
+func TestFSDPatternsMatchRules(t *testing.T) {
+	t.Parallel()
+
+	parsed, err := parseRules([]string{appDir, viewsDir}, []string{cacheDir, "*.log"})
+	if err != nil {
+		t.Fatalf("parseRules = %v", err)
+	}
+
+	if got, want := parsed.fsdPaths(), []string{appDir, viewsDir}; !slices.Equal(got, want) {
+		t.Errorf("fsdPaths = %q, want %q", got, want)
+	}
+
+	want := []string{cacheDir, cacheDir + "/**", "**/*.log"}
+	if got := parsed.fsdExcludes(); !slices.Equal(got, want) {
+		t.Errorf("fsdExcludes = %q, want %q", got, want)
+	}
+}
+
 func TestWatchErrorNamesTheLimit(t *testing.T) {
 	t.Parallel()
 
@@ -113,7 +133,7 @@ func TestWatchErrorNamesTheLimit(t *testing.T) {
 	}{
 		{cause: syscall.ENOSPC, hint: "fs.inotify.max_user_watches"},
 		{cause: syscall.EMFILE, hint: "ulimit -n"},
-		{cause: errQueueOverflow, hint: "fs.inotify.max_queued_events"},
+		{cause: fsd.ErrOverflow, hint: "fs.inotify.max_queued_events"},
 	}
 
 	for _, limit := range cases {
@@ -147,7 +167,7 @@ func TestBatchMerge(t *testing.T) {
 func TestAffectedNamesTheReportedPathsBelowADirectory(t *testing.T) {
 	t.Parallel()
 
-	parsed, err := parseRules([]string{appDir, viewsDir, laravel.DotEnv}, []string{"app/cache"})
+	parsed, err := parseRules([]string{appDir, viewsDir, laravel.DotEnv}, []string{cacheDir})
 	if err != nil {
 		t.Fatalf("parseRules = %v", err)
 	}
@@ -159,7 +179,7 @@ func TestAffectedNamesTheReportedPathsBelowADirectory(t *testing.T) {
 		{rel: rootRel, want: []string{appDir, viewsDir, laravel.DotEnv}},
 		{rel: "resources", want: []string{viewsDir}},
 		{rel: "app/Http", want: []string{"app/Http"}},
-		{rel: "app/cache", want: []string{}},
+		{rel: cacheDir, want: []string{}},
 		{rel: "public", want: []string{}},
 	}
 

@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"syscall"
-)
 
-var errQueueOverflow = errors.New("inotify event queue overflowed")
+	"github.com/stubbedev/fsd"
+)
 
 type limitHint struct {
 	cause error
@@ -26,7 +26,7 @@ func limitHints() []limitHint {
 				"and on Linux fs.inotify.max_user_instances",
 		},
 		{
-			cause: errQueueOverflow,
+			cause: fsd.ErrOverflow,
 			hint:  "event queue overflowed: raise fs.inotify.max_queued_events",
 		},
 	}
