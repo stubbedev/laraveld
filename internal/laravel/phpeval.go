@@ -18,13 +18,7 @@ var (
 	errConfigNotAnArray = errors.New("does not return an array")
 )
 
-type phpProgram struct {
-	src   string
-	tree  *ast.File
-	names *names.Table
-}
-
-func parseProgram(path string, src []byte) (*phpProgram, error) {
+func prepareProgram(path string, src []byte) (*consteval.Program, error) {
 	text := string(src)
 
 	tree, err := parser.Parse(text, token.Latest)
@@ -37,7 +31,14 @@ func parseProgram(path string, src []byte) (*phpProgram, error) {
 		return nil, errors.Join(err, tree.Close())
 	}
 
-	return &phpProgram{src: text, tree: tree, names: names.Resolve(tree, text)}, nil
+	program := consteval.Prepare(tree, text, names.Resolve(tree, text))
+
+	err = tree.Close()
+	if err != nil {
+		return nil, fmt.Errorf("release the syntax tree of %s: %w", path, err)
+	}
+
+	return program, nil
 }
 
 func syntaxError(path string, tree *ast.File) error {
@@ -67,8 +68,8 @@ func parsePHP(path string, src []byte, use func(*phpfile.File) error) error {
 }
 
 func (p *Project) runFile(path string) (consteval.Value, error) {
-	program, err := loadCached(p.cache, path, func(src []byte) (*phpProgram, error) {
-		return parseProgram(path, src)
+	program, err := loadCached(p.cache, path, func(src []byte) (*consteval.Program, error) {
+		return prepareProgram(path, src)
 	})
 	if err != nil {
 		return consteval.Value{}, err
@@ -77,9 +78,7 @@ func (p *Project) runFile(path string) (consteval.Value, error) {
 	opts := p.eval
 	opts.File = consteval.StringValue(path)
 
-	eval := consteval.New(program.src, program.names, opts)
-
-	value, returned := eval.Run(program.tree)
+	value, returned := program.Run(opts)
 	if !returned {
 		return consteval.Value{}, fmt.Errorf("%s %w", path, errConfigNoReturn)
 	}
