@@ -27,17 +27,7 @@ func emptyArray() consteval.Value {
 }
 
 func withItem(target consteval.Value, key string, value consteval.Value) consteval.Value {
-	items := target.Items()
-	array := consteval.NewArrayBuilder(len(items) + 1)
-
-	if !target.Complete() {
-		array.Merge(consteval.UnknownValue())
-	}
-
-	for _, item := range items {
-		array.Set(item.Key, item.Value)
-	}
-
+	array := consteval.NewArrayBuilderFrom(target)
 	array.Set(consteval.StringValue(key), value)
 
 	return array.Value()
