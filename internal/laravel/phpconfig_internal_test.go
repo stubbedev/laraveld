@@ -113,9 +113,11 @@ func TestEvalLossyDetection(t *testing.T) {
 		`<?php $extra = ['b' => 2]; return ['a' => 1, ...$extra];`,
 	)
 	testfs.Write(t, filepath.Join(dir, "config", "dynamic.php"), `<?php return ['a' => 1, ...Extra::options()];`)
+	testfs.Mkdir(t, filepath.Join(dir, "config", "dynamic"))
+	testfs.Write(t, filepath.Join(dir, "config", "dynamic", "nested.php"), `<?php return ['c' => 3];`)
 	proj := testProject(t, dir)
 
-	for _, key := range []string{"static.a", "spread.a", "spread.b", "dynamic.a"} {
+	for _, key := range []string{"static.a", "spread.a", "spread.b", "dynamic.a", "dynamic.nested.c"} {
 		if cv, _ := proj.Config(key); !cv.Found || cv.Lossy {
 			t.Errorf("%s: found=%v lossy=%v; want found exactly", key, cv.Found, cv.Lossy)
 		}
@@ -123,7 +125,7 @@ func TestEvalLossyDetection(t *testing.T) {
 
 	for _, key := range []string{"dynamic", "dynamic.b"} {
 		if cv, _ := proj.Config(key); !cv.Lossy {
-			t.Errorf("%s: lossy=false; want lossy, a spread of a method call may set any key", key)
+			t.Errorf("%s: lossy=false; want lossy, a spread of a method call may set any key, nested files too", key)
 		}
 	}
 }

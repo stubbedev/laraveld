@@ -66,12 +66,6 @@ func parsePHP(path string, src []byte, use func(*phpfile.File) error) error {
 	return useErr
 }
 
-func (p *Project) evalFile(path string) (configValue, error) {
-	value, err := p.runFile(path)
-
-	return evaluated(value), err
-}
-
 func (p *Project) runFile(path string) (consteval.Value, error) {
 	program, err := loadCached(p.cache, path, func(src []byte) (*phpProgram, error) {
 		return parseProgram(path, src)

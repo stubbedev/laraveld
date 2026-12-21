@@ -152,16 +152,16 @@ func (p *Project) configCachePath(env environment) string {
 	return p.Path(path)
 }
 
-func (p *Project) resolveConfigName(name string) (configValue, error) {
+func (p *Project) resolveConfigName(name string) (consteval.Value, error) {
 	layout, err := p.configLayout()
 	if err != nil {
-		return unknownValue(), err
+		return consteval.UnknownValue(), err
 	}
 
 	if layout.cache != "" {
-		value, found := evaluated(layout.cached).lookup(name)
+		value, found := lookup(layout.cached, name)
 		if !found {
-			return unknownValue(), fmt.Errorf("config %q in %s: %w", name, layout.cache, fs.ErrNotExist)
+			return consteval.UnknownValue(), fmt.Errorf("config %q in %s: %w", name, layout.cache, fs.ErrNotExist)
 		}
 
 		return value, nil
@@ -169,7 +169,7 @@ func (p *Project) resolveConfigName(name string) (configValue, error) {
 
 	value, found, err := p.loadConfiguration(layout, name)
 	if err != nil {
-		return unknownValue(), err
+		return consteval.UnknownValue(), err
 	}
 
 	for _, merge := range layout.packages {
@@ -185,54 +185,47 @@ func (p *Project) resolveConfigName(name string) (configValue, error) {
 
 		value, err = p.mergeConfigFrom(value, path, merge)
 		if err != nil {
-			return unknownValue(), err
+			return consteval.UnknownValue(), err
 		}
 
 		found = true
 	}
 
 	if !found {
-		return unknownValue(), fmt.Errorf("read config %q: %w", name, fs.ErrNotExist)
+		return consteval.UnknownValue(), fmt.Errorf("read config %q: %w", name, fs.ErrNotExist)
 	}
 
 	return value, nil
 }
 
-func (p *Project) mergeConfigFrom(value configValue, path []string, merge configMerge) (configValue, error) {
+func (p *Project) mergeConfigFrom(value consteval.Value, path []string, merge configMerge) (consteval.Value, error) {
 	if merge.path == "" {
-		return arraySet(value, path, unknownValue()), nil
+		return arraySet(value, path, consteval.UnknownValue()), nil
 	}
 
-	pkg, err := p.evalFile(merge.path)
+	pkg, err := p.runFile(merge.path)
 	if err != nil {
-		return unknownValue(), err
+		return consteval.UnknownValue(), err
 	}
 
 	current, found := arrayGet(value, path)
 	if !found {
-		current = mergedValue(newArray())
+		current = emptyArray()
 	}
 
-	pkgArr, pkgIsArr := pkg.array()
-	currentArr, currentIsArr := current.array()
-
-	if !pkgIsArr || !currentIsArr {
-		return arraySet(value, path, unknownValue()), nil
-	}
-
-	return arraySet(value, path, mergedValue(pkgArr.merged(currentArr))), nil
+	return arraySet(value, path, mergedArrays(pkg, current)), nil
 }
 
-func (p *Project) loadConfiguration(layout *configLayout, name string) (configValue, bool, error) {
-	var base configValue
+func (p *Project) loadConfiguration(layout *configLayout, name string) (consteval.Value, bool, error) {
+	var base consteval.Value
 
 	hasBase := layout.merge && slices.Contains(layout.frameworkNames, name)
 	if hasBase {
 		var err error
 
-		base, err = p.evalFile(layout.frameworkConfigFile(name))
+		base, err = p.runFile(layout.frameworkConfigFile(name))
 		if err != nil {
-			return unknownValue(), false, err
+			return consteval.UnknownValue(), false, err
 		}
 	}
 
@@ -247,12 +240,12 @@ func (p *Project) loadConfiguration(layout *configLayout, name string) (configVa
 			return base, true, nil
 		}
 
-		return p.setNestedConfig(name, evaluated(consteval.Value{}), false, files)
+		return p.setNestedConfig(name, consteval.Value{}, false, files)
 	}
 
-	app, err := p.evalFile(p.Path(files[0].path))
+	app, err := p.runFile(p.Path(files[0].path))
 	if err != nil {
-		return unknownValue(), false, err
+		return consteval.UnknownValue(), false, err
 	}
 
 	if hasBase {
@@ -263,12 +256,12 @@ func (p *Project) loadConfiguration(layout *configLayout, name string) (configVa
 }
 
 func (p *Project) setNestedConfig(
-	name string, value configValue, found bool, files []configFile,
-) (configValue, bool, error) {
+	name string, value consteval.Value, found bool, files []configFile,
+) (consteval.Value, bool, error) {
 	for _, file := range files {
-		nested, err := p.evalFile(p.Path(file.path))
+		nested, err := p.runFile(p.Path(file.path))
 		if err != nil {
-			return unknownValue(), false, err
+			return consteval.UnknownValue(), false, err
 		}
 
 		value = arraySet(value, strings.Split(strings.TrimPrefix(file.key, name+configKeySep), configKeySep), nested)
@@ -278,73 +271,57 @@ func (p *Project) setNestedConfig(
 	return value, found, nil
 }
 
-func arraySet(target configValue, path []string, value configValue) configValue {
+func arraySet(target consteval.Value, path []string, value consteval.Value) consteval.Value {
 	if len(path) == 0 {
 		return value
 	}
 
-	arr, isArr := target.array()
-	if !isArr {
-		arr = newArray()
+	if target.Kind() != consteval.Array {
+		target = emptyArray()
 	}
 
-	child, _ := arr.lookup(stringKey(path[0]))
+	child, _ := lookup(target, path[0])
 
-	return mergedValue(arr.with(stringKey(path[0]), arraySet(child, path[1:], value)))
+	return withItem(target, path[0], arraySet(child, path[1:], value))
 }
 
-func arrayGet(target configValue, path []string) (configValue, bool) {
+func arrayGet(target consteval.Value, path []string) (consteval.Value, bool) {
 	for _, seg := range path {
-		if !target.isArray() {
+		if target.Kind() != consteval.Array {
 			return target, false
 		}
 
 		var found bool
 
-		target, found = target.lookup(seg)
-		if !found || target.isNull() {
+		target, found = lookup(target, seg)
+		if !found || target.Kind() == consteval.Null {
 			return target, false
 		}
 	}
 
-	return target, !target.isNull()
+	return target, target.Kind() != consteval.Null
 }
 
-func mergeFrameworkConfig(name string, base, app configValue) configValue {
-	baseArr, baseIsArr := base.array()
-	appArr, appIsArr := app.array()
-
-	if !baseIsArr || !appIsArr {
-		return unknownValue()
+func mergeFrameworkConfig(name string, base, app consteval.Value) consteval.Value {
+	merged := mergedArrays(base, app)
+	if merged.Kind() != consteval.Array {
+		return merged
 	}
 
-	merged := baseArr.merged(appArr)
-
 	for _, option := range frameworkMergedOptions(name) {
-		over, set := merged.lookup(stringKey(option))
+		over, set := lookup(merged, option)
 
 		switch {
-		case !set && !over.known():
-			return unknownValue()
-		case !set || over.isNull():
+		case !set && over.Kind() == consteval.Unknown:
+			return consteval.UnknownValue()
+		case !set || over.Kind() == consteval.Null:
 		default:
-			baseOption, _ := baseArr.lookup(stringKey(option))
-			merged = merged.with(stringKey(option), mergedOption(baseOption, over))
+			baseOption, _ := lookup(base, option)
+			merged = withItem(merged, option, mergedArrays(baseOption, over))
 		}
 	}
 
-	return mergedValue(merged)
-}
-
-func mergedOption(base, over configValue) configValue {
-	baseArr, baseIsArr := base.array()
-	overArr, overIsArr := over.array()
-
-	if !baseIsArr || !overIsArr {
-		return unknownValue()
-	}
-
-	return mergedValue(baseArr.merged(overArr))
+	return merged
 }
 
 func (p *Project) appConfigFiles() ([]configFile, error) {

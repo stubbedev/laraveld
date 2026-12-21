@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/stubbedev/phpkit/consteval"
+
 	"github.com/stubbedev/laraveld/internal/truncate"
 )
 
@@ -147,23 +149,23 @@ func (p *Project) Config(key string) (ConfigValue, error) {
 	}
 
 	for _, seg := range segs[1:] {
-		if !value.isArray() {
-			return notFoundConfig(!value.known()), nil
+		if value.Kind() != consteval.Array {
+			return notFoundConfig(value.Kind() == consteval.Unknown), nil
 		}
 
 		var found bool
 
-		value, found = value.lookup(seg)
+		value, found = lookup(value, seg)
 		if !found {
-			return notFoundConfig(!value.known()), nil
+			return notFoundConfig(value.Kind() == consteval.Unknown), nil
 		}
 	}
 
-	if !value.known() {
+	if value.Kind() == consteval.Unknown {
 		return notFoundConfig(true), nil
 	}
 
-	exported, lossy := value.export()
+	exported, lossy := export(value)
 
 	return ConfigValue{Value: exported, Found: true, Lossy: lossy}, nil
 }
@@ -310,7 +312,7 @@ type configMemo struct {
 }
 
 type configResult struct {
-	value configValue
+	value consteval.Value
 	err   error
 }
 
@@ -329,7 +331,7 @@ func (p *Project) configLayout() (*configLayout, error) {
 	return p.config.layout, p.config.layoutErr
 }
 
-func (p *Project) configName(name string) (configValue, error) {
+func (p *Project) configName(name string) (consteval.Value, error) {
 	p.config.mu.Lock()
 	result, done := p.config.values[name]
 	p.config.mu.Unlock()
@@ -353,8 +355,8 @@ func (layout *configLayout) names() []string {
 		names := make([]string, 0, len(items))
 
 		for _, item := range items {
-			if entry := itemEntry(item); entry.known {
-				names = append(names, entry.key.String())
+			if name, known := item.Key.StringCast(); known {
+				names = append(names, name)
 			}
 		}
 
