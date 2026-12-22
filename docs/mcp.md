@@ -51,20 +51,25 @@ Installed binary (Homebrew, Nix, Go, release archive):
 }
 ```
 
-Composer writes this entry into the project's `.mcp.json` itself, with a path
-relative to the project so the committed file works for every teammate who runs
-`composer install`:
+Composer:
 
 ```json
 {
   "mcpServers": {
     "laraveld": {
-      "command": "vendor/stubbedev/laraveld/bin/laraveld",
+      "command": "vendor/bin/laraveld",
       "args": ["mcp"]
     }
   }
 }
 ```
+
+`laraveld mcp install` writes the entry into the app's `.mcp.json`, in the form that
+matches how you ran it: `vendor/bin/laraveld mcp install` writes the Composer
+entry, `npx -y @stubbedev/laraveld@latest mcp install` the npm one. It keeps the
+other settings in the file and corrects an entry that is out of date. The
+Composer path is relative to the app, so the committed file works for every
+teammate.
 
 Configurations that start `laraveld` without a command keep working: with stdin
 not a terminal, as an MCP client starts it, `laraveld` serves MCP on stdio, and

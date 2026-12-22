@@ -1,7 +1,7 @@
 {
     "name": "stubbedev/laraveld",
     "description": "Laravel dev CLI (serve with reload, autoscaled queues, websockets) and MCP server, distributed as a prebuilt Go binary",
-    "type": "composer-plugin",
+    "type": "library",
     "license": "MIT",
     "keywords": ["laravel", "cli", "dev-server", "octane", "queue", "reverb", "websockets", "mcp", "developer-tools", "telescope"],
     "homepage": "https://github.com/stubbedev/laraveld",
@@ -10,16 +10,7 @@
         "source": "https://github.com/stubbedev/laraveld"
     },
     "require": {
-        "php": ">=8.1",
-        "composer-plugin-api": "^2.2"
+        "php": ">=8.1"
     },
-    "bin": ["bin/laraveld"],
-    "autoload": {
-        "psr-4": {
-            "Stubbedev\\Laraveld\\": "src/"
-        }
-    },
-    "extra": {
-        "class": "Stubbedev\\Laraveld\\ComposerPlugin"
-    }
+    "bin": ["bin/laraveld"]
 }

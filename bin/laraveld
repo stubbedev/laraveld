@@ -1,7 +1,5 @@
 #!/bin/sh
+# The path comes over descriptor 3, because PHP can print warnings to stdout.
 set -eu
-native="$0-native"
-if [ ! -s "$native" ]; then
-  php -r 'require $argv[1]; try { \Stubbedev\Laraveld\Binary::ensure(); } catch (\Throwable $e) { fwrite(STDERR, "[laraveld] {$e->getMessage()}\n"); exit(1); }' -- "${0%/*}/../src/Binary.php"
-fi
-exec "$native" "$@"
+binary=$(php -r 'require $argv[1]; try { file_put_contents("php://fd/3", \Stubbedev\Laraveld\Binary::ensure()); } catch (\Throwable $e) { fwrite(STDERR, "[laraveld] {$e->getMessage()}\n"); exit(1); }' -- "${0%/*}/../src/Binary.php" 3>&1 >&2)
+exec "$binary" "$@"

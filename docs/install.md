@@ -42,18 +42,32 @@ arm64, with a `checksums.txt`.
 
 The npm package is a thin launcher that downloads the prebuilt binary for your
 platform on install, or on first run if the install-time download was skipped.
-The Composer package is a plugin that downloads it on `composer install` and
-`update`, and registers `laraveld mcp` in the project's `.mcp.json` (see
-[MCP](mcp.md)); Composer prompts once to trust the plugin, or pre-approve it with
-`composer config allow-plugins.stubbedev/laraveld true`. Both download each
-release's binary once per user, verify it against the release's
-`checksums.txt`, keep it in `$XDG_CACHE_HOME/laraveld/<version>/` (by default
-`~/.cache` on Linux, `~/Library/Caches` on macOS) and hardlink it into every
-install, or copy it where the install is on another filesystem. Delete old
-version directories to reclaim their space. `LARAVELD_SKIP_DOWNLOAD=1` skips the
-download (and, for Composer, the `.mcp.json` write); `vendor/bin/laraveld`
-then fetches the binary on first run, as it does after an offline install. The
-Composer package needs Composer 2.2 or newer.
+The Composer package's launcher, `vendor/bin/laraveld`, downloads it on first
+run. Both download each release's binary once per user, verify it against the
+release's `checksums.txt` and keep it in `$XDG_CACHE_HOME/laraveld/<version>/`
+(by default `~/.cache` on Linux, `~/Library/Caches` on macOS). Composer installs
+run it from there; npm installs hardlink it, or copy it where the install is on
+another filesystem. Delete old version directories to reclaim their space.
+`LARAVELD_SKIP_DOWNLOAD=1` skips npm's install-time download. To download ahead
+of time with Composer, in an image build for example, run
+`vendor/bin/laraveld --version` as the user that will run laraveld.
+
+To register the MCP server in the app's `.mcp.json`, run
+`vendor/bin/laraveld mcp install` (see [MCP](mcp.md)).
+
+### Upgrading the Composer package from 1.x
+
+The package is no longer a Composer plugin: it needs no `allow-plugins` entry and
+no longer edits `.mcp.json` on `composer install`. The binary at
+`vendor/stubbedev/laraveld/bin/laraveld-native`, which 1.x put into `.mcp.json`,
+is gone. Update the package, then run this once per app and commit the result:
+
+```sh
+vendor/bin/laraveld mcp install
+```
+
+Remove the `allow-plugins` entry only after the update: Composer needs it while
+1.x is installed.
 
 Shell completions: the Homebrew formula and the Nix package install bash, zsh
 and fish completions. For other installs, generate them with

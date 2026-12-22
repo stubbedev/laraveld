@@ -120,7 +120,7 @@ keep it running.
 | `LARAVELD_HTTP_PATH` | `/mcp` | The MCP HTTP endpoint path (`--http-path`). |
 | `LARAVELD_TOKEN` | | If set, MCP HTTP clients must send it as `Authorization: Bearer <token>` (or `X-Mcp-Token`). Ignored for stdio. |
 | `LARAVELD_DOCS_URL` | `https://boost.laravel.com` | The `docs_search` backend. |
-| `LARAVELD_SKIP_DOWNLOAD` | | `1` skips the binary download of the npm and Composer packages. |
+| `LARAVELD_SKIP_DOWNLOAD` | | `1` skips the install-time binary download of the npm package. |
 | `XDG_STATE_HOME` | `~/.local/state` | Base of the per-app state directories. |
 | `XDG_CACHE_HOME` | `~/.cache`, `~/Library/Caches` | Base of the npm and Composer binary cache. |
 | `NO_COLOR` | | Set to turn colour off. |

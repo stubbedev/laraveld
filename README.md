@@ -100,8 +100,8 @@ with nothing to install in the app:
 ```
 
 Without a global install, use `"command": "npx", "args": ["-y", "@stubbedev/laraveld@latest", "mcp"]`.
-The Composer package writes this entry into `.mcp.json` for you. To serve
-several repos over one HTTP endpoint:
+`laraveld mcp install` (`vendor/bin/laraveld mcp install` with Composer) writes the
+entry into the app's `.mcp.json`. To serve several repos over one HTTP endpoint:
 
 ```sh
 laraveld mcp --http                  # 127.0.0.1:8765/mcp, pick the repo with the X-Mcp-Root header
