@@ -15,6 +15,10 @@ import (
 	"github.com/ajitpratap0/GoSQLX/pkg/sql/tokenizer"
 )
 
+// modeNoBackslashEscapes is the MySQL sql_mode that makes backslashes ordinary
+// characters in strings.
+const modeNoBackslashEscapes = "NO_BACKSLASH_ESCAPES"
+
 // Why checkReadOnlyQuery refuses a query.
 var (
 	errQueryEmpty             = errors.New("empty query")
@@ -24,6 +28,8 @@ var (
 	errQueryLocks             = errors.New("locking reads are not allowed")
 	errQueryExplainOption     = errors.New("unsupported EXPLAIN option")
 	errQueryExecutableComment = errors.New("executable comments are not allowed")
+	errQueryBackslash         = errors.New("backslashes are not allowed under sql_mode " + modeNoBackslashEscapes)
+	errQueryEscapedQuote      = errors.New(`\" is not allowed; use single quotes, or double the quote`)
 	errPragmaAssignment       = errors.New("PRAGMA assignments are not allowed")
 	errPragmaValue            = errors.New("PRAGMA with a value changes the setting")
 	errPragmaNotAllowed       = errors.New("not an allowed read-only pragma")
@@ -32,6 +38,14 @@ var (
 // checkReadOnlyQuery is the security boundary of db_query: it returns nil only
 // for a single statement that reads, judged on its syntax tree in dialect.
 func checkReadOnlyQuery(ctx context.Context, query string, dialect keywords.SQLDialect) error {
+	// MySQL reads \" in a double-quoted string as an escaped quote, while the
+	// parser ends the string there.
+	if dialect == keywords.DialectMySQL && strings.Contains(query, `\"`) {
+		return errQueryEscapedQuote
+	}
+
+	query = strings.Map(serverRune, query)
+
 	tokens, err := queryTokens(query, dialect)
 	if err != nil {
 		return err
@@ -70,6 +84,17 @@ func checkReadOnlyQuery(ctx context.Context, query string, dialect keywords.SQLD
 	return refusal
 }
 
+// serverRune replaces a non-ASCII symbol or space with a character that may
+// appear in a name, which is how the servers read it. The parser instead takes
+// typographic quotes for string delimiters.
+func serverRune(char rune) rune {
+	if char > unicode.MaxASCII && !unicode.IsLetter(char) {
+		return '_'
+	}
+
+	return char
+}
+
 // queryTokens tokenizes query, refusing MySQL and MariaDB executable comments:
 // whether the server runs their content depends on its flavour and version, so
 // no single syntax tree stands for the query.
@@ -93,6 +118,17 @@ func queryTokens(query string, dialect keywords.SQLDialect) ([]sqlmodels.TokenWi
 	}
 
 	return tokens, nil
+}
+
+// checkStringEscapes refuses a query containing a backslash when the MySQL
+// server's sql_mode makes it an ordinary character: the parser reads it as an
+// escape, so the two would disagree on where a string ends.
+func checkStringEscapes(query, sqlMode string) error {
+	if strings.Contains(query, `\`) && slices.Contains(strings.Split(sqlMode, ","), modeNoBackslashEscapes) {
+		return errQueryBackslash
+	}
+
+	return nil
 }
 
 // checkReadOnlyNode refuses a syntax tree node that is, or could be, anything

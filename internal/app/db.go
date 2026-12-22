@@ -89,6 +89,13 @@ func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string) (*queryR
 	}
 	defer func() { _ = conn.Close() }()
 
+	if sqlDB.Driver == dbconn.MySQL {
+		err = checkSessionEscapes(ctx, conn, query)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if sqlDB.Driver == dbconn.SQLite {
 		_, err = conn.ExecContext(ctx, "PRAGMA query_only = ON")
 		if err != nil {
@@ -107,6 +114,19 @@ func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string) (*queryR
 	defer func() { _ = readTx.Rollback() }()
 
 	return queryRows(ctx, readTx, query)
+}
+
+// checkSessionEscapes runs checkStringEscapes with the sql_mode of conn, the
+// session that will run query.
+func checkSessionEscapes(ctx context.Context, conn *sql.Conn, query string) error {
+	var sqlMode string
+
+	err := conn.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&sqlMode)
+	if err != nil {
+		return fmt.Errorf("read the session's sql_mode: %w", err)
+	}
+
+	return checkStringEscapes(query, sqlMode)
 }
 
 // ── Schema introspection ─────────────────────────────────────────────────────

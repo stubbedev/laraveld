@@ -45,6 +45,9 @@ func TestCheckReadOnlyQueryAllows(t *testing.T) {
 			"SELECT replace(name,'a','b') FROM users",
 			"SELECT `comment` FROM posts",
 			"SELECT ';' AS sep",
+			"SELECT * FROM users WHERE name = 'O’Brien “Bob”'",
+			`SELECT * FROM images WHERE owner_type = "App\\Models\\User"`,
+			`SELECT 'it\'s'`,
 			"(SELECT 1) UNION (SELECT 2)",
 			"SELECT id, ROW_NUMBER() OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t",
 			"SELECT * FROM (a JOIN b ON a.id = b.id)",
@@ -90,6 +93,9 @@ func TestCheckReadOnlyQueryRefusesMySQL(t *testing.T) {
 	t.Parallel()
 
 	wantRefused(t, dbconn.MySQL, map[string]error{
+		`SELECT "\" -- " INTO OUTFILE '/tmp/x'`:    errQueryEscapedQuote,
+		"SELECT 1 AS “ INTO OUTFILE '/tmp/x' -- ”": errQueryInto,
+		"SELECT 1 AS « INTO OUTFILE '/tmp/x' -- »": errQueryInto,
 		"":                              errQueryEmpty,
 		"-- only a comment":             errQueryEmpty,
 		"DELETE FROM users":             errQueryNotRead,
@@ -140,6 +146,7 @@ func TestCheckReadOnlyQueryRefusesSQLite(t *testing.T) {
 	t.Parallel()
 
 	wantRefused(t, dbconn.SQLite, map[string]error{
+		"SELECT 1 AS “; DROP TABLE t; --”":  errQueryMultiple,
 		"PRAGMA journal_mode = DELETE":      errPragmaAssignment,
 		"PRAGMA user_version = 5":           errPragmaAssignment,
 		"PRAGMA query_only = 0":             errPragmaAssignment,
@@ -151,4 +158,26 @@ func TestCheckReadOnlyQueryRefusesSQLite(t *testing.T) {
 		"PRAGMA user_version; DROP TABLE x": errQueryMultiple,
 		"ATTACH 'x' AS y":                   errQueryNotRead,
 	})
+}
+
+func TestCheckStringEscapes(t *testing.T) {
+	t.Parallel()
+
+	const hidesOutfile = `SELECT '\' INTO OUTFILE "/tmp/x" -- '`
+
+	cases := []struct {
+		query, sqlMode string
+		want           error
+	}{
+		{hidesOutfile, "", nil},
+		{hidesOutfile, "STRICT_TRANS_TABLES,NO_ZERO_DATE", nil},
+		{hidesOutfile, "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES", errQueryBackslash},
+		{"SELECT 'plain'", "NO_BACKSLASH_ESCAPES", nil},
+	}
+	for _, tc := range cases {
+		err := checkStringEscapes(tc.query, tc.sqlMode)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s under %q: got %v, want %v", tc.query, tc.sqlMode, err, tc.want)
+		}
+	}
 }
