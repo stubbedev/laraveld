@@ -219,3 +219,25 @@ class Parcel extends Model
 		t.Errorf("Parcel casts = %v; want %v", parcel.Casts, want)
 	}
 }
+
+func TestScanModelsSkipsAClassWhoseCastsMethodReturnsNoArray(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testfs.Mkdir(t, filepath.Join(dir, "app", "Rules"))
+	testfs.Write(t, filepath.Join(dir, "app", "Rules", "CastRule.php"), `<?php
+namespace App\Rules;
+use App\Models\User;
+class CastRule extends Rule
+{
+    public function casts(): array
+    {
+        return $this->resolve(User::class);
+    }
+}
+`)
+
+	if got := scanModelsByName(t, dir); len(got) != 0 {
+		t.Errorf("models = %v; want none", got)
+	}
+}
