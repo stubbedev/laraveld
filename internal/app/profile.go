@@ -8,11 +8,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/ajitpratap0/GoSQLX/pkg/gosqlx"
+	"github.com/ajitpratap0/GoSQLX/pkg/sql/keywords"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
@@ -56,6 +57,14 @@ type profileQueries struct {
 	TotalMs  float64 `json:"total_ms"`
 	NPlusOne []dupQ  `json:"n_plus_one,omitempty"` // queries that ran ≥2× (normalized)
 	Slowest  []slowQ `json:"slowest,omitempty"`
+	// Unnormalized is set when some queries could only be grouped by their
+	// exact text, so an N+1 among them may be missing from NPlusOne.
+	Unnormalized *unnormalizedQ `json:"unnormalized,omitempty"`
+}
+
+type unnormalizedQ struct {
+	Count      int    `json:"count"`
+	FirstError string `json:"first_error"`
 }
 
 type dupQ struct {
@@ -71,6 +80,34 @@ type slowQ struct {
 type rawQuery struct {
 	sql string
 	ms  float64
+	// connection is the Laravel connection the query ran on; empty when the
+	// profiler did not record it.
+	connection string
+}
+
+// dialectFunc finds the SQL dialect of a Laravel connection; an empty name is
+// the default connection.
+type dialectFunc func(connection string) (keywords.SQLDialect, error)
+
+// projectDialects reads dialects from proj's database config, once per
+// connection.
+func projectDialects(ctx context.Context, proj *laravel.Project) dialectFunc {
+	drivers := map[string]dbconn.Driver{}
+
+	return func(connection string) (keywords.SQLDialect, error) {
+		driver, ok := drivers[connection]
+		if !ok {
+			driver = dbconn.ConnectionDriver(ctx, proj, connection)
+			drivers[connection] = driver
+		}
+
+		dialect, err := driver.Dialect()
+		if err != nil {
+			return "", fmt.Errorf("find the dialect of connection %q: %w", connection, err)
+		}
+
+		return dialect, nil
+	}
 }
 
 // profileFileSource is a file-based profiler: where it writes, which entries
@@ -78,7 +115,7 @@ type rawQuery struct {
 type profileFileSource struct {
 	dir   string
 	keep  func(string) bool
-	parse func([]byte) (profileReq, bool)
+	parse func([]byte, dialectFunc) (profileReq, bool)
 }
 
 func profile(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) (toolResult, error) {
@@ -109,7 +146,7 @@ func profile(ctx context.Context, req *mcp.CallToolRequest, args map[string]any)
 		return toolErrResult("Refused: unknown source " + source + " (use clockwork, debugbar, or telescope)."), nil
 	}
 
-	return profileFromFiles(ctx, source, fileSource, limit), nil
+	return profileFromFiles(ctx, source, fileSource, projectDialects(ctx, proj), limit), nil
 }
 
 // detectProfileSource prefers file-based profilers (cheap), else falls back to
@@ -144,7 +181,13 @@ func profileFileSourceFor(proj *laravel.Project, source string) (profileFileSour
 	}
 }
 
-func profileFromFiles(ctx context.Context, source string, fileSource profileFileSource, limit int) toolResult {
+func profileFromFiles(
+	ctx context.Context,
+	source string,
+	fileSource profileFileSource,
+	dialects dialectFunc,
+	limit int,
+) toolResult {
 	files := newestFiles(fileSource.dir, fileSource.keep, limit)
 	if len(files) == 0 {
 		return textResult("No " + source + " recordings in storage/" + source + ".")
@@ -158,7 +201,7 @@ func profileFromFiles(ctx context.Context, source string, fileSource profileFile
 			continue
 		}
 
-		if pr, ok := fileSource.parse(data); ok {
+		if pr, ok := fileSource.parse(data, dialects); ok {
 			reqs = append(reqs, pr)
 		}
 	}
@@ -188,7 +231,7 @@ func profileTelescope(ctx context.Context, proj *laravel.Project, args map[strin
 
 	defer func() { _ = dbConn.Close() }()
 
-	reqs, err := telescopeRequestProfiles(ctx, dbConn, limit)
+	reqs, err := telescopeRequestProfiles(ctx, dbConn, projectDialects(ctx, proj), limit)
 	if err != nil {
 		return toolResult{}, err
 	}
@@ -202,7 +245,12 @@ func profileTelescope(ctx context.Context, proj *laravel.Project, args map[strin
 
 // telescopeRequestProfiles reads the newest `request` entries and attaches each
 // one's query breakdown. Empty when Telescope has recorded no requests yet.
-func telescopeRequestProfiles(ctx context.Context, dbConn *dbconn.DB, limit int) ([]profileReq, error) {
+func telescopeRequestProfiles(
+	ctx context.Context,
+	dbConn *dbconn.DB,
+	dialects dialectFunc,
+	limit int,
+) ([]profileReq, error) {
 	reqRows, err := queryRows(ctx, dbConn, dbConn.Driver.Rebind(
 		"SELECT batch_id, content FROM telescope_entries WHERE type = 'request' ORDER BY sequence DESC LIMIT ?"), limit)
 	if err != nil {
@@ -234,7 +282,7 @@ func telescopeRequestProfiles(ctx context.Context, dbConn *dbconn.DB, limit int)
 			URI:        laravel.PHPString(content["uri"]),
 			Status:     content["response_status"],
 			DurationMs: asFloat(content["duration"]),
-			Queries:    summarizeQueries(raws[batch]),
+			Queries:    summarizeQueries(raws[batch], dialects),
 		})
 	}
 
@@ -263,8 +311,11 @@ func telescopeBatchQueries(ctx context.Context, dbConn *dbconn.DB, batches []str
 	for _, row := range qRows.Rows {
 		batch := fmt.Sprint(row[0])
 		content := asMap(decodeMaybe(fmt.Sprint(row[1])))
-		// telescope time is ms
-		raws[batch] = append(raws[batch], rawQuery{laravel.PHPString(content["sql"]), asFloat(content["time"])})
+		raws[batch] = append(raws[batch], rawQuery{
+			sql:        laravel.PHPString(content["sql"]),
+			ms:         asFloat(content["time"]), // telescope time is ms
+			connection: laravel.PHPString(content[laravel.ConnectionKey]),
+		})
 	}
 
 	return raws, nil
@@ -330,7 +381,7 @@ func newestFiles(dir string, keep func(string) bool, limit int) []string {
 
 // ── per-source parsing ───────────────────────────────────────────────────────
 
-func parseClockwork(data []byte) (profileReq, bool) {
+func parseClockwork(data []byte, dialects dialectFunc) (profileReq, bool) {
 	var doc map[string]any
 
 	err := json.Unmarshal(data, &doc)
@@ -344,10 +395,11 @@ func parseClockwork(data []byte) (profileReq, bool) {
 
 	for _, query := range asArr(doc["databaseQueries"]) {
 		qm := asMap(query)
-		raws = append(
-			raws,
-			rawQuery{laravel.PHPString(qm["query"]), asFloat(qm["duration"])},
-		) // clockwork duration is ms
+		raws = append(raws, rawQuery{
+			sql:        laravel.PHPString(qm["query"]),
+			ms:         asFloat(qm["duration"]), // clockwork duration is ms
+			connection: laravel.PHPString(qm[laravel.ConnectionKey]),
+		})
 	}
 
 	return profileReq{
@@ -357,11 +409,11 @@ func parseClockwork(data []byte) (profileReq, bool) {
 		URI:        laravel.PHPString(doc["uri"]),
 		Status:     doc["responseStatus"],
 		DurationMs: asFloat(doc["responseDuration"]),
-		Queries:    summarizeQueries(raws),
+		Queries:    summarizeQueries(raws, dialects),
 	}, true
 }
 
-func parseDebugbar(data []byte) (profileReq, bool) {
+func parseDebugbar(data []byte, dialects dialectFunc) (profileReq, bool) {
 	var doc map[string]any
 
 	err := json.Unmarshal(data, &doc)
@@ -377,10 +429,12 @@ func parseDebugbar(data []byte) (profileReq, bool) {
 
 	for _, stmt := range asArr(asMap(doc["queries"])["statements"]) {
 		sm := asMap(stmt)
-		raws = append(
-			raws,
-			rawQuery{laravel.PHPString(sm["sql"]), asFloat(sm["duration"]) * msPerSecond},
-		) // seconds → ms
+		raws = append(raws, rawQuery{
+			sql: laravel.PHPString(sm["sql"]),
+			ms:  asFloat(sm["duration"]) * msPerSecond, // seconds → ms
+			// The statement's own "connection" is a database name.
+			connection: laravel.PHPString(asMap(sm["explain"])[laravel.ConnectionKey]),
+		})
 	}
 
 	return profileReq{
@@ -390,50 +444,69 @@ func parseDebugbar(data []byte) (profileReq, bool) {
 		URI:        laravel.PHPString(meta["uri"]),
 		Status:     nil,
 		DurationMs: asFloat(asMap(doc["time"])["duration"]) * msPerSecond, // debugbar time is seconds
-		Queries:    summarizeQueries(raws),
+		Queries:    summarizeQueries(raws, dialects),
 	}, true
 }
 
 // ── query analysis (shared) ──────────────────────────────────────────────────
 
-var (
-	reSQLStr = regexp.MustCompile(`'[^']*'`)
-	reSQLNum = regexp.MustCompile(`\b\d+\b`)
-	reSQLWS  = regexp.MustCompile(`\s+`)
-)
+// normalizeQuery collapses literals, bindings and IN lists so that the same
+// statement run with different values groups together — the signal for an N+1.
+func normalizeQuery(query rawQuery, dialects dialectFunc) (string, error) {
+	dialect, err := dialects(query.connection)
+	if err != nil {
+		return "", err
+	}
 
-// normalizeSQL collapses literals and whitespace so that the same statement run
-// with different bound values groups together — the signal for an N+1.
-func normalizeSQL(s string) string {
-	s = reSQLStr.ReplaceAllString(s, "?")
-	s = reSQLNum.ReplaceAllString(s, "?")
+	normalized, err := gosqlx.Normalize(query.sql, gosqlx.WithDialect(string(dialect)), gosqlx.WithFingerprintFolding())
+	if err != nil {
+		return "", fmt.Errorf("normalize %q: %w", query.sql, err)
+	}
 
-	return strings.TrimSpace(reSQLWS.ReplaceAllString(s, " "))
+	return normalized, nil
 }
 
-func summarizeQueries(raws []rawQuery) profileQueries {
+func summarizeQueries(raws []rawQuery, dialects dialectFunc) profileQueries {
 	total := 0.0
 	for _, query := range raws {
 		total += query.ms
 	}
 
+	dups, unnormalized := duplicateQueries(raws, dialects)
+
 	return profileQueries{
-		Count:    len(raws),
-		TotalMs:  total,
-		NPlusOne: duplicateQueries(raws),
-		Slowest:  slowestQueries(raws),
+		Count:        len(raws),
+		TotalMs:      total,
+		NPlusOne:     dups,
+		Slowest:      slowestQueries(raws),
+		Unnormalized: unnormalized,
 	}
 }
 
 // duplicateQueries groups statements by normalized SQL and returns those that
-// ran often enough to be an N+1, most repeated first.
-func duplicateQueries(raws []rawQuery) []dupQ {
+// ran often enough to be an N+1, most repeated first. A statement that cannot
+// be normalized is grouped by its exact text and counted in the second result,
+// which is nil when there is none.
+func duplicateQueries(raws []rawQuery, dialects dialectFunc) ([]dupQ, *unnormalizedQ) {
+	var (
+		order        []string
+		unnormalized *unnormalizedQ
+	)
+
 	counts := map[string]int{}
 
-	var order []string
-
 	for _, query := range raws {
-		key := normalizeSQL(query.sql)
+		key, err := normalizeQuery(query, dialects)
+		if err != nil {
+			key = query.sql
+
+			if unnormalized == nil {
+				unnormalized = &unnormalizedQ{Count: 0, FirstError: err.Error()}
+			}
+
+			unnormalized.Count++
+		}
+
 		if counts[key] == 0 {
 			order = append(order, key)
 		}
@@ -451,7 +524,7 @@ func duplicateQueries(raws []rawQuery) []dupQ {
 
 	slices.SortStableFunc(dups, func(a, b dupQ) int { return cmp.Compare(b.Count, a.Count) })
 
-	return dups
+	return dups, unnormalized
 }
 
 // slowestQueries returns the few slowest statements that took measurable time.

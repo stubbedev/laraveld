@@ -91,7 +91,7 @@ type DB struct {
 // variables.
 func Open(ctx context.Context, proj *laravel.Project, connection string) (*DB, error) {
 	settings := resolveSettings(ctx, proj, connection)
-	driver := normalizeDriver(laravel.PHPString(settings[laravel.DriverKey]))
+	driver := settingsDriver(settings)
 
 	var (
 		sqlDB  *sql.DB
@@ -276,6 +276,16 @@ func EnvSettings(proj *laravel.Project, connection string) map[string]any {
 		keyUsername:       proj.EnvOr("DB_USERNAME", ""),
 		keyPassword:       proj.EnvOr("DB_PASSWORD", ""),
 	}
+}
+
+// ConnectionDriver is the driver a named connection, or the default one when
+// connection is empty, is configured with. It does not connect.
+func ConnectionDriver(ctx context.Context, proj *laravel.Project, connection string) Driver {
+	return settingsDriver(resolveSettings(ctx, proj, connection))
+}
+
+func settingsDriver(settings map[string]any) Driver {
+	return normalizeDriver(laravel.PHPString(settings[laravel.DriverKey]))
 }
 
 func normalizeDriver(name string) Driver {
