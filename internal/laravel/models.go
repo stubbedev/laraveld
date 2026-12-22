@@ -251,6 +251,10 @@ func mergedCasts(property map[string]string, method phplaravel.CastTable) map[st
 	merged := maps.Clone(property)
 	maps.Copy(merged, method.Casts)
 
+	for _, unread := range method.Unread {
+		delete(merged, unread.Attribute)
+	}
+
 	return merged
 }
 

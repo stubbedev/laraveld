@@ -241,3 +241,27 @@ class CastRule extends Rule
 		t.Errorf("models = %v; want none", got)
 	}
 }
+
+func TestScanModelsOmitsAPropertyCastTheCastsMethodOverridesUnreadably(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	testfs.Mkdir(t, filepath.Join(dir, "app", "Models"))
+	testfs.Write(t, filepath.Join(dir, "app", "Models", "Invoice.php"), `<?php
+namespace App\Models;
+use Illuminate\Database\Eloquent\Model;
+class Invoice extends Model
+{
+    protected $casts = ['total' => 'integer', 'paid' => 'bool'];
+    protected function casts(): array
+    {
+        return ['total' => $this->totalCast(), 'due_at' => 'timestamp'];
+    }
+}
+`)
+
+	want := map[string]string{"paid": "bool", "due_at": "timestamp"}
+	if invoice := mustFindModel(t, scanModelsByName(t, dir), "Invoice"); !reflect.DeepEqual(invoice.Casts, want) {
+		t.Errorf("Invoice casts = %v; want %v", invoice.Casts, want)
+	}
+}
