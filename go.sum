@@ -90,8 +90,8 @@ github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33 h1:Cp3380joNV7F1hG1w
 github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33/go.mod h1:rb9nm2Y7EclVymrAfW2q5Y7DQgKR0BrPrRA2C7DwpGk=
 github.com/stubbedev/memory-go v0.6.1 h1:4nbou8Her0zvkDbsM9hIfdNz0COA2VwkxCqrnRuM1Bg=
 github.com/stubbedev/memory-go v0.6.1/go.mod h1:xFfvhQ09d56u2cwLypPpEZS/iPQcZ3zW1XAUM8lp66Y=
-github.com/stubbedev/phpkit v0.0.0-20261222191217-b5e094024ae4 h1:PmXGMfjPleLsTn5yhe5lLms3zRZwx61PovgFJJnXfvg=
-github.com/stubbedev/phpkit v0.0.0-20261222191217-b5e094024ae4/go.mod h1:FpOLisgGCE6zmUZQ28A3walhDK33/OrefwNujzBZJzM=
+github.com/stubbedev/phpkit v0.0.0-20261222204415-63137f930a6a h1:ht/zVePp2VLQdn97ZmztXrcrzwgxo/2HYcbHnWrivWw=
+github.com/stubbedev/phpkit v0.0.0-20261222204415-63137f930a6a/go.mod h1:FpOLisgGCE6zmUZQ28A3walhDK33/OrefwNujzBZJzM=
 github.com/toon-format/toon-go v1.0.1 h1:DKeh/TlHh6EmYHPcQW3ovQKZXF1zrM0lSjG6cVOPido=
 github.com/toon-format/toon-go v1.0.1/go.mod h1:j/BOnpF2ihnz4lELs99h9mwGJBx/zdleOUCnLLRPCsc=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=

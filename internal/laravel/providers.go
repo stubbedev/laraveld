@@ -128,25 +128,25 @@ func (p *Project) loadVendorPackages(manifest string) (*vendorPackages, error) {
 		return nil, fmt.Errorf("read the installed packages of %s: %w", p.root, err)
 	}
 
-	framework, err := phplaravel.FrameworkDir(installed)
+	framework, err := p.discovery(autoload, installed).Installation()
 	if err != nil && !errors.Is(err, phplaravel.ErrNotLaravel) {
 		return nil, fmt.Errorf("find laravel/framework among the installed packages of %s: %w", p.root, err)
 	}
 
-	return &vendorPackages{autoload: autoload, framework: framework, installed: installed, manifest: manifest}, nil
+	return &vendorPackages{autoload: autoload, framework: framework.Dir, installed: installed, manifest: manifest}, nil
+}
+
+func (p *Project) discovery(autoload *composer.Autoload, installed []composer.Package) phplaravel.Project {
+	return phplaravel.Project{FS: hostfs.OS(), Autoload: autoload, Env: p.env.process, Packages: installed}
 }
 
 func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
-	processOnly := environment{process: p.env.process, files: nil}
-
-	manifest := phplaravel.PackagesCachePath(p.root, processOnly.lookup)
+	manifest := phplaravel.PackagesCachePath(p.root, p.env.process)
 	if !isFile(manifest) {
 		manifest = vendor.manifest
 	}
 
-	providers, err := deriveCached(p.cache, manifest, func() ([]string, error) {
-		return phplaravel.ProvidersWith(hostfs.OS(), vendor.autoload, processOnly.lookup, vendor.installed)
-	})
+	providers, err := deriveCached(p.cache, manifest, p.discovery(vendor.autoload, vendor.installed).Providers)
 	if err != nil {
 		return nil, fmt.Errorf("list the package providers of %s: %w", p.root, err)
 	}
