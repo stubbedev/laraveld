@@ -235,7 +235,7 @@ func newModel(class, parent, rel string, read phplaravel.Model) Model {
 	return Model{
 		Name: strings.Clone(short), Namespace: strings.Clone(namespace), Class: strings.Clone(class), File: rel,
 		Extends: strings.Clone(parent), Table: read.Table, Fillable: read.Fillable, Guarded: read.Guarded,
-		Casts: mergedCasts(read.Casts, read.MethodCasts), Relations: relations, Factory: "",
+		Casts: mergedCasts(read.Casts, read.MethodCasts.Casts), Relations: relations, Factory: "",
 	}
 }
 
