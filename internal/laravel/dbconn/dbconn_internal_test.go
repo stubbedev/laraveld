@@ -1,9 +1,12 @@
 package dbconn
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ajitpratap0/GoSQLX/pkg/sql/keywords"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
@@ -100,5 +103,27 @@ func TestOpenCastsTheTablePrefixAsPHPDoes(t *testing.T) {
 
 	if handle.Prefix != "" {
 		t.Errorf("Prefix of 'prefix' => false = %q, want \"\" as (string) false", handle.Prefix)
+	}
+}
+
+func TestDialect(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]keywords.SQLDialect{
+		"mysql":   keywords.DialectMySQL,
+		"mariadb": keywords.DialectMySQL,
+		"pgsql":   keywords.DialectPostgreSQL,
+		"sqlite":  keywords.DialectSQLite,
+		"sqlsrv":  keywords.DialectSQLServer,
+	} {
+		got, err := normalizeDriver(name).Dialect()
+		if err != nil || got != want {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+
+	_, err := Driver("mongodb").Dialect()
+	if !errors.Is(err, errDBUnsupportedDriver) {
+		t.Errorf("mongodb: got %v, want %v", err, errDBUnsupportedDriver)
 	}
 }

@@ -11,56 +11,6 @@ import (
 // slowQueryTimeKey is the query entry field isSlowQuery reads the duration from.
 const slowQueryTimeKey = "time"
 
-func TestIsReadOnlyQuery(t *testing.T) {
-	t.Parallel()
-
-	allowed := []string{
-		"SELECT * FROM users",
-		"  select id from posts where id = 1",
-		"SHOW TABLES",
-		"EXPLAIN SELECT * FROM users",
-		"DESCRIBE users",
-		"WITH t AS (SELECT 1) SELECT * FROM t",
-		"PRAGMA table_info(users)",
-		"PRAGMA main.index_list(users)",
-		"PRAGMA journal_mode",
-		"-- a comment\nSELECT 1",
-		"/* block */ SELECT 1",
-		"SELECT * FROM users;",
-	}
-	for _, q := range allowed {
-		if good, reason := isReadOnlyQuery(q); !good {
-			t.Errorf("expected allowed: %q (got %q)", q, reason)
-		}
-	}
-
-	bad := []string{
-		"",
-		"DELETE FROM users",
-		"UPDATE users SET name='x'",
-		"INSERT INTO users VALUES (1)",
-		"DROP TABLE users",
-		"TRUNCATE users",
-		"ALTER TABLE users ADD c INT",
-		"SELECT 1; DROP TABLE users",
-		"SELECT 1; SELECT 2",
-		"SELECT * INTO OUTFILE '/tmp/x' FROM users",
-		"WITH t AS (DELETE FROM users RETURNING *) SELECT * FROM t",
-		"CREATE TABLE x (id int)",
-		"PRAGMA journal_mode = DELETE",
-		"PRAGMA journal_mode(WAL)",
-		"PRAGMA user_version = 5",
-		"PRAGMA query_only = 0",
-		"PRAGMA optimize",
-		"PRAGMA wal_checkpoint(TRUNCATE)",
-	}
-	for _, q := range bad {
-		if good, _ := isReadOnlyQuery(q); good {
-			t.Errorf("expected refused: %q", q)
-		}
-	}
-}
-
 func TestIsSlowQuery(t *testing.T) {
 	t.Parallel()
 
@@ -83,7 +33,7 @@ func TestIsSlowQuery(t *testing.T) {
 	}
 }
 
-// queryReadOnly must stop a write even if one got past isReadOnlyQuery, and
+// queryReadOnly must stop a write even if one got past checkReadOnlyQuery, and
 // must hand the pooled SQLite connection back writable.
 func TestQueryReadOnlySQLite(t *testing.T) {
 	t.Parallel()

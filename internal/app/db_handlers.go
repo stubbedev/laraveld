@@ -173,12 +173,6 @@ func dbQuery(ctx context.Context, req *mcp.CallToolRequest, args map[string]any)
 		return toolResult{}, errDBQueryRequired
 	}
 
-	if ok, reason := isReadOnlyQuery(query); !ok {
-		return toolErrResult("Refused: " + reason +
-			". db_query only runs read-only statements " +
-			"(SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/PRAGMA)."), nil
-	}
-
 	proj, err := resolveProject(ctx, req, argString(args, "env"))
 	if err != nil {
 		return toolResult{}, err
@@ -190,6 +184,18 @@ func dbQuery(ctx context.Context, req *mcp.CallToolRequest, args map[string]any)
 	}
 
 	defer func() { _ = sqlDB.Close() }()
+
+	dialect, err := sqlDB.Driver.Dialect()
+	if err != nil {
+		return toolResult{}, fmt.Errorf("choose the SQL dialect: %w", err)
+	}
+
+	err = checkReadOnlyQuery(ctx, query, dialect)
+	if err != nil {
+		return toolErrResult("Refused: " + err.Error() +
+			". db_query only runs read-only statements " +
+			"(SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/PRAGMA)."), nil
+	}
 
 	res, err := queryReadOnly(ctx, sqlDB, query)
 	if err != nil {

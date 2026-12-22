@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"regexp"
-	"strings"
 
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
@@ -80,132 +78,8 @@ func scanRow(rows *sql.Rows, width int) ([]any, error) {
 	return raw, nil
 }
 
-// ── Read-only query guard (db_query security boundary) ───────────────────────
-
-var (
-	leadingComment = regexp.MustCompile(`(?s)^\s*(--[^\n]*\n|/\*.*?\*/|\s)+`)
-	// forbiddenKeyword matches data-modifying keywords refused anywhere in a
-	// db_query.
-	forbiddenKeyword = regexp.MustCompile(`(?i)\b(` + strings.Join([]string{
-		"insert", "update", "delete", "drop", "alter", "create", "truncate",
-		"replace", "merge", "grant", "revoke", "attach", "detach", "call",
-		"exec", "execute", "into", "lock", "copy", "vacuum", "reindex",
-		"comment", "rename",
-	}, "|") + `)\b`)
-)
-
-// isAllowedLeadingKeyword reports whether a statement kind is one db_query
-// permits.
-func isAllowedLeadingKeyword(word string) bool {
-	switch word {
-	case "select", "show", "explain", "describe", "desc", "with", "pragma":
-		return true
-	default:
-		return false
-	}
-}
-
-// isReadOnlyQuery enforces the db_query allowlist: a single statement that
-// begins with a read-only keyword and contains no data-modifying keyword. This
-// is the security boundary — mirror of Boost's DatabaseQuery blocklist.
-func isReadOnlyQuery(q string) (bool, string) {
-	stmt := strings.TrimSpace(q)
-	if stmt == "" {
-		return false, "empty query"
-	}
-	// Strip leading comments/whitespace.
-	stmt = leadingComment.ReplaceAllString(stmt, "")
-	stmt = strings.TrimSpace(stmt)
-	// Disallow multiple statements (allow a single trailing semicolon).
-	body := strings.TrimRight(stmt, "; \t\n\r")
-	if strings.IndexByte(body, ';') >= 0 {
-		return false, "multiple statements are not allowed"
-	}
-
-	fields := strings.Fields(body)
-	if len(fields) == 0 {
-		return false, "empty query"
-	}
-
-	lead := strings.ToLower(fields[0])
-	if !isAllowedLeadingKeyword(lead) {
-		return false, fmt.Sprintf("only read-only statements are allowed (got %q)", lead)
-	}
-
-	if forbiddenKeyword.MatchString(body) {
-		return false, "query contains a data-modifying keyword"
-	}
-
-	if lead == "pragma" {
-		return readOnlyPragma(body)
-	}
-
-	return true, ""
-}
-
-// SQLite pragmas db_query may run. Most others change connection or database
-// settings, by assignment or (optimize, wal_checkpoint, …) just by running.
-
-// isIntrospectionPragma reports pragmas that only read, whatever their
-// argument (a table or index name).
-func isIntrospectionPragma(name string) bool {
-	switch name {
-	case "table_info", "table_xinfo", "table_list",
-		"index_list", "index_info", "index_xinfo",
-		"foreign_key_list", "foreign_key_check", "database_list",
-		"collation_list", "function_list", "module_list", "pragma_list",
-		"compile_options", "integrity_check", "quick_check":
-		return true
-	default:
-		return false
-	}
-}
-
-// isSettingPragma reports pragmas that read a setting when bare but write it
-// when given a value, as `= v` or `(v)`, so they are allowed only without one.
-func isSettingPragma(name string) bool {
-	switch name {
-	case "page_count", "page_size", "freelist_count", "encoding",
-		"user_version", "schema_version", "application_id",
-		"journal_mode", "foreign_keys":
-		return true
-	default:
-		return false
-	}
-}
-
-var pragmaRe = regexp.MustCompile(`(?i)^pragma\s+(?:\w+\.)?(\w+)\s*(.*)$`)
-
-// readOnlyPragma allows a PRAGMA only when it reads: an introspection pragma, or
-// a setting pragma with no value.
-func readOnlyPragma(body string) (bool, string) {
-	m := pragmaRe.FindStringSubmatch(body)
-	if m == nil {
-		return false, "malformed PRAGMA"
-	}
-
-	name, rest := strings.ToLower(m[1]), strings.TrimSpace(m[2])
-	if strings.HasPrefix(rest, "=") {
-		return false, "PRAGMA assignments are not allowed"
-	}
-
-	if isIntrospectionPragma(name) {
-		return true, ""
-	}
-
-	if isSettingPragma(name) {
-		if rest != "" {
-			return false, fmt.Sprintf("PRAGMA %s with a value changes the setting", name)
-		}
-
-		return true, ""
-	}
-
-	return false, fmt.Sprintf("PRAGMA %s is not an allowed read-only pragma", name)
-}
-
 // queryReadOnly runs a db_query statement inside a read-only transaction that is
-// always rolled back, so the database itself backs up isReadOnlyQuery: MySQL and
+// always rolled back, so the database itself backs up checkReadOnlyQuery: MySQL and
 // Postgres reject writes in a READ ONLY transaction, and SQLite (whose driver
 // ignores TxOptions.ReadOnly) gets query_only set on the connection instead.
 func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string) (*queryResult, error) {

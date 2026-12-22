@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	// Registered with database/sql for the connections Open hands out.
+	"github.com/ajitpratap0/GoSQLX/pkg/sql/keywords"
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 	_ "modernc.org/sqlite"             // registers the "sqlite" database/sql driver
@@ -33,6 +34,10 @@ const (
 	PgSQL  Driver = "pgsql"
 	SQLite Driver = "sqlite"
 )
+
+// sqlServerDriver is Laravel's SQL Server driver. Open does not support it, but
+// profilers record the queries of apps that use it.
+const sqlServerDriver = "sqlsrv"
 
 var (
 	errDBNameMissing       = errors.New("database name not configured (config/database.php or DB_DATABASE)")
@@ -283,6 +288,22 @@ func normalizeDriver(name string) Driver {
 		return SQLite
 	default:
 		return Driver(name)
+	}
+}
+
+// Dialect is the SQL dialect the driver's server speaks.
+func (d Driver) Dialect() (keywords.SQLDialect, error) {
+	switch d {
+	case MySQL:
+		return keywords.DialectMySQL, nil
+	case PgSQL:
+		return keywords.DialectPostgreSQL, nil
+	case SQLite:
+		return keywords.DialectSQLite, nil
+	case sqlServerDriver:
+		return keywords.DialectSQLServer, nil
+	default:
+		return "", fmt.Errorf("%w %q: no known SQL dialect", errDBUnsupportedDriver, d)
 	}
 }
 
