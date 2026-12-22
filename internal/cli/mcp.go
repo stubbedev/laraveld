@@ -45,6 +45,7 @@ func newMCPCmd(env *Env) *cobra.Command {
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return serve.run(cmd.Context(), env) }
 
 	serve.register(cmd.Flags())
+	cmd.AddCommand(newMCPInstallCmd(env))
 
 	return cmd
 }
