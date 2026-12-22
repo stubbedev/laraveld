@@ -460,24 +460,52 @@ func parseSlotRange(entry any, host string) (slotRange, error) {
 		return slotRange{}, fmt.Errorf("%w: entry %v", errSlotsReply, entry)
 	}
 
-	first, isFirst := fields[0].(int64)
-	last, isLast := fields[1].(int64)
-	node, isNode := fields[2].([]any)
+	first, err := parseSlot(fields[0])
+	if err != nil {
+		return slotRange{}, err
+	}
 
-	if !isFirst || !isLast || !isNode || len(node) < slotsNodeLen {
-		return slotRange{}, fmt.Errorf("%w: entry %v", errSlotsReply, entry)
+	last, err := parseSlot(fields[1])
+	if err != nil {
+		return slotRange{}, err
+	}
+
+	if last < first {
+		return slotRange{}, fmt.Errorf("%w: slots %d to %d", errSlotsReply, first, last)
+	}
+
+	primary, err := parsePrimary(fields[2], host)
+	if err != nil {
+		return slotRange{}, err
+	}
+
+	return slotRange{first: first, last: last, primary: primary}, nil
+}
+
+func parseSlot(value any) (int, error) {
+	slot, isInt := value.(int64)
+	if !isInt || slot < 0 || slot >= Slots {
+		return 0, fmt.Errorf("%w: slot %v", errSlotsReply, value)
+	}
+
+	return int(slot), nil
+}
+
+// parsePrimary reads a node's address; an empty host stands for host.
+func parsePrimary(value any, host string) (string, error) {
+	node, isNode := value.([]any)
+	if !isNode || len(node) < slotsNodeLen {
+		return "", fmt.Errorf("%w: primary %v", errSlotsReply, value)
 	}
 
 	nodeHost, isHost := node[0].(string)
 	port, isPort := node[1].(int64)
 
 	if !isHost || !isPort || nodeHost == unknownEndpoint {
-		return slotRange{}, fmt.Errorf("%w: primary %v", errSlotsReply, node)
+		return "", fmt.Errorf("%w: primary %v", errSlotsReply, node)
 	}
 
-	primary := net.JoinHostPort(cmp.Or(nodeHost, host), strconv.FormatInt(port, 10))
-
-	return slotRange{first: int(first), last: int(last), primary: primary}, nil
+	return net.JoinHostPort(cmp.Or(nodeHost, host), strconv.FormatInt(port, 10)), nil
 }
 
 // parseRedirect reads a MOVED or ASK error reply. A redirect to an address

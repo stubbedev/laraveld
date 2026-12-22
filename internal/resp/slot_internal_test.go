@@ -1,6 +1,9 @@
 package resp
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestSlotMatchesRedis(t *testing.T) {
 	t.Parallel()
@@ -97,5 +100,16 @@ func TestParseSlotsTakesAnEmptyHostAsTheRepliersAndOrdersBySlot(t *testing.T) {
 	_, err = parseSlots([]any{[]any{int64(0), int64(1), []any{unknownEndpoint, int64(7000)}}}, "10.0.0.2")
 	if err == nil {
 		t.Error("parseSlots of a primary at an unknown endpoint succeeded, want an error")
+	}
+}
+
+func TestParseSlotsRefusesSlotsOutsideTheCluster(t *testing.T) {
+	t.Parallel()
+
+	for _, slots := range [][2]int64{{-1, 5}, {0, Slots}, {Slots, Slots}, {5, 4}, {0, 1 << 32}} {
+		_, err := parseSlots([]any{[]any{slots[0], slots[1], []any{"10.0.0.1", int64(7000)}}}, "10.0.0.2")
+		if !errors.Is(err, errSlotsReply) {
+			t.Errorf("slots %d to %d: got %v, want %v", slots[0], slots[1], err, errSlotsReply)
+		}
 	}
 }
