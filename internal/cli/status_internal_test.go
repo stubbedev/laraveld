@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -17,28 +18,36 @@ func TestStatusLastColumnShowsTheNewerOfRestartAndReload(t *testing.T) {
 	restartedAt := time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)
 	restarted := rundir.Starting(serveName).Start(1).Restart(2, restartedAt, laravel.DotEnv)
 
+	view := statusView{paint: uncolored, now: restartedAt.Add(65 * time.Second)}
+
 	cases := []struct {
 		part rundir.Part
 		want string
 	}{
-		{part: restarted, want: laravel.DotEnv},
-		{part: restarted.Reload(restartedAt.Add(time.Second), changedPath), want: "reloaded: " + changedPath},
+		{part: restarted, want: "restarted: " + laravel.DotEnv + " (1m5s ago)"},
+		{
+			part: restarted.Reload(restartedAt.Add(time.Second), changedPath),
+			want: "reloaded: " + changedPath + " (1m4s ago)",
+		},
 		{
 			part: restarted.FailReload(restartedAt.Add(time.Second), changedPath, "exit 1"),
-			want: "reload failed: exit 1",
+			want: "reload failed: exit 1 (1m4s ago)",
 		},
-		{part: restarted.Reload(restartedAt.Add(-time.Second), changedPath), want: laravel.DotEnv},
+		{
+			part: restarted.Reload(restartedAt.Add(-time.Second), changedPath),
+			want: "restarted: " + laravel.DotEnv + " (1m5s ago)",
+		},
 	}
 
 	for _, test := range cases {
-		if got := lastColumn(test.part); got != test.want {
+		if got := view.lastColumn(test.part).text; got != test.want {
 			t.Errorf("last column of %+v = %q, want %q", test.part, got, test.want)
 		}
 	}
 
 	var table strings.Builder
 
-	writeParts(&table, []rundir.Part{cases[1].part})
+	view.writeParts(&table, []rundir.Part{cases[1].part})
 
 	if got := strings.Fields(strings.Split(table.String(), "\n")[1]); got[4] != "1" || got[5] != "1" {
 		t.Fatalf("status row %q, want one restart and one reload", got)
@@ -84,6 +93,46 @@ func TestStatusProcessColumnShowsTheQueueGroupsScaling(t *testing.T) {
 	for _, test := range cases {
 		if got := processColumn(part.Measure(test.counts)); got != test.want {
 			t.Errorf("process column of %+v = %q, want %q", test.counts, got, test.want)
+		}
+	}
+}
+
+func TestStatusColoursStatesWithoutShiftingColumns(t *testing.T) {
+	t.Parallel()
+
+	parts := []rundir.Part{rundir.Starting(serveName), rundir.Starting(wsName).Start(1)}
+	render := func(paint painter) string {
+		var table strings.Builder
+
+		statusView{paint: paint, now: time.Time{}}.writeParts(&table, parts)
+
+		return table.String()
+	}
+
+	coloured := render(colored)
+	if !strings.Contains(coloured, colored(sgrGood, string(rundir.PhaseRunning))) {
+		t.Errorf("running part is not coloured: %q", coloured)
+	}
+
+	got := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(coloured, "")
+	if want := render(uncolored); got != want {
+		t.Errorf("table without its colours =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestApproximateKeepsTheTwoLargestUnits(t *testing.T) {
+	t.Parallel()
+
+	for elapsed, want := range map[time.Duration]string{
+		-time.Second:                   "0s",
+		900 * time.Millisecond:         "0s",
+		59 * time.Second:               "59s",
+		2 * time.Minute:                "2m",
+		61*time.Minute + 5*time.Second: "1h1m",
+		50*time.Hour + 30*time.Minute:  "2d2h",
+	} {
+		if got := approximate(elapsed); got != want {
+			t.Errorf("approximate(%v) = %q, want %q", elapsed, got, want)
 		}
 	}
 }

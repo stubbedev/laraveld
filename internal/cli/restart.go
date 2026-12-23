@@ -48,7 +48,7 @@ func restart(ctx context.Context, env *Env, names []string) error {
 		return controlError(app.root, err)
 	}
 
-	return env.Output().Result(parts, func(w io.Writer) { writeParts(w, parts) })
+	return env.Output().Result(parts, func(w io.Writer) { env.statusView().writeParts(w, parts) })
 }
 
 func newStopCmd(env *Env) *cobra.Command {

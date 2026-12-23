@@ -31,6 +31,8 @@ type host struct {
 	stdinTerminal  bool
 	stdoutTerminal bool
 	stderrTerminal bool
+	stdoutWidth    int
+	stderrWidth    int
 	getenv         func(key string) string
 	environ        func() []string
 	serveMCP       func(ctx context.Context, transport app.Transport) error
@@ -62,6 +64,8 @@ func Main(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		stdinTerminal:  isTerminal(stdin),
 		stdoutTerminal: isTerminal(stdout),
 		stderrTerminal: isTerminal(stderr),
+		stdoutWidth:    terminalWidth(stdout),
+		stderrWidth:    terminalWidth(stderr),
 		getenv:         os.Getenv,
 		environ:        os.Environ,
 		serveMCP:       app.RunMCP,

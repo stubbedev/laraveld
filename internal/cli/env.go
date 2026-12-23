@@ -96,11 +96,6 @@ type loadedApp struct {
 func (e *Env) Output() Output {
 	mode := e.outputMode()
 
-	paint := uncolored
-	if mode == modeStyled && e.process.stderrTerminal && e.process.getenv(noColorEnv) == "" {
-		paint = colored
-	}
-
 	childStdout := e.process.stdout
 	if mode == modeJSON {
 		childStdout = e.process.stderr
@@ -115,7 +110,7 @@ func (e *Env) Output() Output {
 		childStderr: e.process.stderr,
 		mode:        mode,
 		quiet:       e.quiet,
-		paint:       paint,
+		paint:       e.stderrStyle().paint,
 		observe:     unobserved,
 	}
 }

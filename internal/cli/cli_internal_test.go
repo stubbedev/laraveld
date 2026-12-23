@@ -88,6 +88,8 @@ func testHost(
 		stdinTerminal:  stdinTerminal,
 		stdoutTerminal: false,
 		stderrTerminal: false,
+		stdoutWidth:    0,
+		stderrWidth:    0,
 		getenv:         func(key string) string { return env[key] },
 		environ: func() []string {
 			out := make([]string, 0, len(env))

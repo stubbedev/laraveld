@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,7 +28,6 @@ const (
 	defaultWaitTimeout = time.Minute
 	waitEvery          = 100 * time.Millisecond
 	dialTimeout        = time.Second
-	tableGap           = 2
 	noValue            = "-"
 )
 
@@ -129,7 +128,7 @@ func (f *statusFlags) run(cmd *cobra.Command, env *Env) error {
 		return notRunning(app.root)
 	}
 
-	err = env.Output().Result(status, func(w io.Writer) { writeStatus(w, status) })
+	err = env.Output().Result(status, func(w io.Writer) { env.statusView().writeStatus(w, status) })
 	if err != nil {
 		return err
 	}
@@ -246,26 +245,91 @@ func allUp(parts []rundir.Part) bool {
 	return !slices.ContainsFunc(parts, func(part rundir.Part) bool { return !part.State.Up() })
 }
 
-func writeStatus(w io.Writer, status rundir.Status) {
-	for _, state := range status.Commands {
-		_, _ = fmt.Fprintf(w, "%s, pid %d, since %s\n", state.Command, state.PID, state.StartedAt.Format(time.RFC3339))
-	}
-
-	writeParts(w, status.Parts())
+type statusView struct {
+	paint painter
+	now   time.Time
 }
 
-func writeParts(w io.Writer, parts []rundir.Part) {
-	table := tabwriter.NewWriter(w, 0, 0, tableGap, ' ', 0)
+func (e *Env) statusView() statusView {
+	return statusView{paint: e.stdoutStyle().paint, now: e.process.clock.Now()}
+}
 
-	_, _ = fmt.Fprintln(table, "NAME\tSTATE\tPID\tPORT\tRESTARTS\tRELOADS\tLAST")
-
-	for _, part := range parts {
-		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
-			part.Name, part.State, processColumn(part), orNone(part.Port), part.Restarts, part.Reloads,
-			lastColumn(part))
+func (v statusView) writeStatus(dst io.Writer, status rundir.Status) {
+	for _, state := range status.Commands {
+		_, _ = fmt.Fprintf(dst, "%s, pid %d, up %s\n",
+			v.paint(sgrHeading, state.Command), state.PID, approximate(v.now.Sub(state.StartedAt)))
 	}
 
-	_ = table.Flush()
+	_, _ = fmt.Fprintln(dst)
+
+	v.writeParts(dst, status.Parts())
+}
+
+func (v statusView) writeParts(dst io.Writer, parts []rundir.Part) {
+	header := []string{"NAME", "STATE", "PROCESS", "ADDRESS", "RESTARTS", "RELOADS", "LAST"}
+	rows := make([][]cell, 1, len(parts)+1)
+
+	for _, title := range header {
+		rows[0] = append(rows[0], cell{text: title, sgr: sgrFaint})
+	}
+
+	for _, part := range parts {
+		rows = append(rows, []cell{
+			plainCell(part.Name),
+			{text: string(part.State), sgr: phaseColour(part.State)},
+			plainCell(processColumn(part)),
+			plainCell(cmp.Or(part.URL, part.Address(), noValue)),
+			plainCell(strconv.Itoa(part.Restarts)),
+			plainCell(strconv.Itoa(part.Reloads)),
+			v.lastColumn(part),
+		})
+	}
+
+	writeTable(dst, v.paint, rows)
+}
+
+func phaseColour(phase rundir.Phase) string {
+	switch phase {
+	case rundir.PhaseRunning:
+		return sgrGood
+	case rundir.PhaseStarting, rundir.PhaseBackoff:
+		return sgrPending
+	case rundir.PhaseGaveUp:
+		return sgrBad
+	case rundir.PhaseIdle, rundir.PhaseStopped:
+		return sgrFaint
+	}
+
+	return ""
+}
+
+// approximate is a duration for people: its largest unit from seconds to
+// days, and the next one below when that is not zero.
+func approximate(elapsed time.Duration) string {
+	const day = 24 * time.Hour
+
+	units := []struct {
+		size time.Duration
+		name string
+	}{{day, "d"}, {time.Hour, "h"}, {time.Minute, "m"}, {time.Second, "s"}}
+
+	for index, unit := range units {
+		if elapsed < unit.size {
+			continue
+		}
+
+		text := strconv.FormatInt(int64(elapsed/unit.size), 10) + unit.name
+
+		if index+1 < len(units) {
+			if rest := elapsed % unit.size / units[index+1].size; rest > 0 {
+				text += strconv.FormatInt(int64(rest), 10) + units[index+1].name
+			}
+		}
+
+		return text
+	}
+
+	return "0s"
 }
 
 func processColumn(part rundir.Part) string {
@@ -288,30 +352,32 @@ func workerCount(n int) string {
 	return strconv.Itoa(n) + " workers"
 }
 
-func lastColumn(part rundir.Part) string {
+func (v statusView) lastColumn(part rundir.Part) cell {
 	switch {
 	case part.Error != "":
-		return part.Error
+		return cell{text: part.Error, sgr: sgrBad}
 	case part.QueueCounts != nil && part.ProbeError != "":
-		return probeFailedFor + part.ProbeError
+		return cell{text: probeFailedFor + part.ProbeError, sgr: sgrBad}
 	case !part.NextStartAt.IsZero():
-		return "next start " + part.NextStartAt.Format(time.RFC3339)
+		return cell{text: "next start in " + approximate(part.NextStartAt.Sub(v.now)), sgr: sgrPending}
 	case part.LastReloadAt.After(part.LastRestartAt):
-		return reloadColumn(part)
+		return v.reloadColumn(part)
 	case part.LastRestartReason != "":
-		return part.LastRestartReason
+		return plainCell("restarted: " + part.LastRestartReason + v.ago(part.LastRestartAt))
 	}
 
-	return noValue
+	return plainCell(noValue)
 }
 
-func reloadColumn(part rundir.Part) string {
+func (v statusView) reloadColumn(part rundir.Part) cell {
 	if part.LastReloadError != "" {
-		return "reload failed: " + part.LastReloadError
+		return cell{text: "reload failed: " + part.LastReloadError + v.ago(part.LastReloadAt), sgr: sgrBad}
 	}
 
-	return "reloaded: " + part.LastReloadReason
+	return plainCell("reloaded: " + part.LastReloadReason + v.ago(part.LastReloadAt))
 }
+
+func (v statusView) ago(at time.Time) string { return " (" + approximate(v.now.Sub(at)) + " ago)" }
 
 func orNone(n int) string {
 	if n == 0 {
