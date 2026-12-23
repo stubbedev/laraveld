@@ -208,7 +208,7 @@ func (c *Cluster) send(
 		wire = append(wire, transaction(pick(cmds, group.cmds))...)
 	}
 
-	replies, err := c.do(ctx, addr, wire)
+	replies, err := c.pipelineTo(ctx, addr, wire)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func (c *Cluster) single(ctx context.Context, cmd []string) (any, error) {
 			addr, wire = owner, [][]string{cmd}
 		}
 
-		replies, err := c.do(ctx, addr, wire)
+		replies, err := c.pipelineTo(ctx, addr, wire)
 		if err != nil {
 			return nil, err
 		}
@@ -308,9 +308,9 @@ func (c *Cluster) single(ctx context.Context, cmd []string) (any, error) {
 	return nil, fmt.Errorf("%w %d times (%s): %s", errRedirects, maxRedirects, c, strings.Join(cmd, " "))
 }
 
-// do pipelines cmds to the node at addr. A connection that breaks is closed
+// pipelineTo pipelines cmds to the node at addr. A connection that breaks is closed
 // and the layout learnt again on the next call, as the node may be gone.
-func (c *Cluster) do(ctx context.Context, addr string, cmds [][]string) ([]Reply, error) {
+func (c *Cluster) pipelineTo(ctx context.Context, addr string, cmds [][]string) ([]Reply, error) {
 	conn, err := c.conn(ctx, addr)
 	if err != nil {
 		return nil, err
@@ -413,7 +413,7 @@ func (c *Cluster) refresh(ctx context.Context) error {
 }
 
 func (c *Cluster) slotsOf(ctx context.Context, addr string) ([]slotRange, error) {
-	replies, err := c.do(ctx, addr, [][]string{{CommandCluster, ClusterSlots}})
+	replies, err := c.pipelineTo(ctx, addr, [][]string{{CommandCluster, ClusterSlots}})
 	if err != nil {
 		return nil, err
 	}

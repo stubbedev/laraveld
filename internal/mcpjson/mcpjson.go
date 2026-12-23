@@ -52,22 +52,22 @@ func Register(content []byte, name string, server Server) ([]byte, bool, error) 
 		return nil, false, err
 	}
 
-	servers, err := parse(file.get(serversKey))
+	servers, err := parse(file.valueOf(serversKey))
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", serversKey, err)
 	}
 
-	entry, err := parse(servers.get(name))
+	entry, err := parse(servers.valueOf(name))
 	if err != nil {
 		return nil, false, fmt.Errorf("%s.%s: %w", serversKey, name, err)
 	}
 
-	if entry.get(urlKey) != nil {
+	if entry.valueOf(urlKey) != nil {
 		return nil, false, fmt.Errorf("%s.%s: %w", serversKey, name, errHTTPServer)
 	}
 
 	var current Server
-	if json.Unmarshal(servers.get(name), &current) == nil && current.equal(server) {
+	if json.Unmarshal(servers.valueOf(name), &current) == nil && current.equal(server) {
 		return content, false, nil
 	}
 
@@ -149,7 +149,7 @@ func (o object) MarshalJSONTo(encoder *jsontext.Encoder) error {
 	return errors.Join(err, encoder.WriteToken(jsontext.EndObject))
 }
 
-func (o object) get(name string) jsontext.Value {
+func (o object) valueOf(name string) jsontext.Value {
 	at := o.index(name)
 	if at < 0 {
 		return nil
