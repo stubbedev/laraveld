@@ -2,14 +2,13 @@ package laravel
 
 import (
 	"bytes"
+	"cmp"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/stubbedev/phpkit/ast"
 	phplaravel "github.com/stubbedev/phpkit/laravel"
@@ -17,7 +16,10 @@ import (
 	"github.com/stubbedev/phpkit/symbols"
 )
 
-const factorySuffix = "Factory"
+const (
+	factorySuffix = "Factory"
+	factoriesDir  = laravelDBDir + "/factories"
+)
 
 func eloquentBaseClasses() []string {
 	return []string{
@@ -32,13 +34,12 @@ func modelScanRoots() []string {
 	return []string{laravelAppDir, "Modules", "src"}
 }
 
-func modelSkipDir(name string) bool {
-	switch name {
-	case laravelVendorDir, "node_modules", ".git", laravelStorageDir, "bootstrap", "tests":
-		return true
-	default:
-		return false
-	}
+// ModelDirs are the directories Models reads, relative to the app root.
+func ModelDirs() []string { return append(modelScanRoots(), factoriesDir) }
+
+// ModelSkippedDirs are the names of the directories below them it leaves out.
+func ModelSkippedDirs() []string {
+	return []string{laravelVendorDir, "node_modules", ".git", laravelStorageDir, "bootstrap", "tests"}
 }
 
 // Relation is one Eloquent relation method of a model.
@@ -67,13 +68,21 @@ func (m Model) declaresEloquent() bool {
 	return m.Table != "" || m.Fillable != nil || m.Guarded != nil || m.Casts != nil || len(m.Relations) > 0
 }
 
+// ModelScan is what Models found.
+type ModelScan struct {
+	Models []Model
+	// Linked is whether a file read is a symlink: its content can change
+	// without a change below ModelDirs.
+	Linked bool
+}
+
 type scannedClass struct {
 	model   Model
 	isModel bool
 }
 
 func (p *Project) factoryFor(name string) string {
-	rel := filepath.Join(laravelDBDir, "factories", name+factorySuffix+PHPExt)
+	rel := filepath.Join(factoriesDir, name+factorySuffix+PHPExt)
 	if isFile(p.Path(rel)) {
 		return rel
 	}
@@ -82,57 +91,85 @@ func (p *Project) factoryFor(name string) string {
 }
 
 // Models walks the app's source roots (app/, Modules/, src/) and returns every
-// class that is an Eloquent model, with its factory when one exists. A file
-// that does not parse contributes none.
-func (p *Project) Models() []Model {
-	paths := p.modelSources()
+// class that is an Eloquent model, with its factory when one exists, sorted by
+// class. A file that does not parse contributes none.
+func (p *Project) Models() ModelScan {
+	sources := p.modelSources()
+	paths := sources.files
 	scans := make([][]scannedClass, len(paths))
 
-	var (
-		next    atomic.Int64
-		workers sync.WaitGroup
-	)
+	inParallel(len(paths), func(index int) {
+		path := paths[index]
 
-	for range min(runtime.GOMAXPROCS(0), len(paths)) {
-		workers.Go(func() {
-			for index := next.Add(1) - 1; index < int64(len(paths)); index = next.Add(1) - 1 {
-				path := paths[index]
-
-				found, err := loadCached(p.cache, path, func(src []byte) ([]scannedClass, error) {
-					return p.scanModelFile(path, src)
-				})
-				if err == nil {
-					scans[index] = found
-				}
-			}
+		found, err := loadCached(p.cache, path, func(src []byte) ([]scannedClass, error) {
+			return p.scanModelFile(path, src)
 		})
-	}
+		if err == nil {
+			scans[index] = found
+		}
+	})
 
-	workers.Wait()
-
-	return p.resolveModels(slices.Concat(scans...))
+	return ModelScan{Models: p.resolveModels(slices.Concat(scans...)), Linked: sources.linked}
 }
 
-func (p *Project) modelSources() []string {
-	var paths []string
-
-	for _, root := range modelScanRoots() {
-		_ = filepath.WalkDir(p.Path(root), func(path string, entry fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				return fs.SkipDir
-			case entry.IsDir() && modelSkipDir(entry.Name()):
-				return fs.SkipDir
-			case !entry.IsDir() && strings.HasSuffix(path, PHPExt):
-				paths = append(paths, path)
-			default:
-			}
-
-			return nil
-		})
+// modelSources are the PHP files below the source roots, sorted. The
+// directories of one depth are read at once.
+func (p *Project) modelSources() sourceListing {
+	dirs := modelScanRoots()
+	for i, root := range dirs {
+		dirs[i] = p.Path(root)
 	}
 
-	return paths
+	var found sourceListing
+
+	for len(dirs) > 0 {
+		listings := make([]sourceListing, len(dirs))
+		inParallel(len(dirs), func(index int) { listings[index] = listSources(dirs[index]) })
+
+		dirs = nil
+		for _, listing := range listings {
+			dirs = append(dirs, listing.dirs...)
+			found.files = append(found.files, listing.files...)
+			found.linked = found.linked || listing.linked
+		}
+	}
+
+	slices.Sort(found.files)
+
+	return found
+}
+
+// sourceListing is what a directory holds that may lead to models.
+type sourceListing struct {
+	dirs  []string
+	files []string
+	// linked is whether one of files is a symlink.
+	linked bool
+}
+
+// listSources lists dir; one that cannot be read holds nothing.
+func listSources(dir string) sourceListing {
+	var listing sourceListing
+
+	skipped := ModelSkippedDirs()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return listing
+	}
+
+	for _, entry := range entries {
+		switch name := entry.Name(); {
+		case entry.IsDir() && !slices.Contains(skipped, name):
+			listing.dirs = append(listing.dirs, filepath.Join(dir, name))
+		case !entry.IsDir() && strings.HasSuffix(name, PHPExt):
+			listing.files = append(listing.files, filepath.Join(dir, name))
+			listing.linked = listing.linked || entry.Type()&fs.ModeSymlink != 0
+		default:
+		}
+	}
+
+	return listing
 }
 
 func (p *Project) resolveModels(classes []scannedClass) []Model {
@@ -146,6 +183,8 @@ func (p *Project) resolveModels(classes []scannedClass) []Model {
 			out = append(out, model)
 		}
 	}
+
+	slices.SortStableFunc(out, func(a, b Model) int { return cmp.Compare(a.Class, b.Class) })
 
 	return out
 }

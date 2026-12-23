@@ -28,13 +28,11 @@ type modelsArgs struct {
 	Model string `json:"model,omitzero" jsonschema:"Model name, or class substring. Omit to list all."`
 }
 
-func models(_ context.Context, proj *laravel.Project, args modelsArgs) (mcptool.Result, error) {
-	found := proj.Models()
+func (m *modelIndex) list(_ context.Context, proj *laravel.Project, args modelsArgs) (mcptool.Result, error) {
+	found := m.find(proj)
 	if len(found) == 0 {
 		return mcptool.Text("No Eloquent models found under app/, Modules/, or src/."), nil
 	}
-
-	slices.SortFunc(found, func(a, b laravel.Model) int { return strings.Compare(a.Class, b.Class) })
 
 	// Detail mode: a name/class filter returns full info for matches.
 	if query := args.Model; query != "" {

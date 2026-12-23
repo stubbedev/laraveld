@@ -67,7 +67,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 			"matches as a substring of the class.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
-	}, modelsArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Model: ""}, models)
+	}, modelsArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Model: ""}, new(modelIndex).list)
 
 	registerCommands(set, apps)
 }

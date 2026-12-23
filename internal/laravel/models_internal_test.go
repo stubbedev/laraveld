@@ -88,7 +88,7 @@ func scanModelsByName(t *testing.T, dir string) map[string]Model {
 	t.Helper()
 
 	got := map[string]Model{}
-	for _, info := range testProject(t, dir).Models() {
+	for _, info := range testProject(t, dir).Models().Models {
 		got[info.Name] = info
 	}
 
