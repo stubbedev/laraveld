@@ -110,7 +110,8 @@ Requires Laravel Telescope (degrades gracefully when absent):
 
 - `telescope`: query telemetry by type (`requests`, `queries`, `exceptions`,
   `jobs`, `mail`, `cache`, and more), with filters `slow`, `since_hours`, `tag`,
-  `request_id`, and `id` (single entry).
+  `request_id`, and `id` (single entry, whole). Every type without `type`, so
+  `request_id` alone lists all that one request, job or command did.
 - `telescope_prune`: delete old Telescope entries (`hours`, default 24).
 
 ### How config and models are read

@@ -316,8 +316,9 @@ func telescopeApp(t *testing.T) laraveltest.Files {
 ('q-1', 'b-new', 'query',
  '{"sql":"select id from users where id = 1","time":"1.00","slow":false}', '2026-03-04 05:00:00'),
 ('q-2', 'b-new', 'query',
- '{"sql":"select id from users where id = 2","time":"250.00","slow":true}', '2026-03-04 05:00:00')`,
-		`INSERT INTO telescope_entries_tags (entry_uuid, tag) VALUES ('q-1', 'Auth:1')`,
+ '{"sql":"select id from users where id = 2","time":"250.00","slow":true}', '2026-03-04 05:00:00'),
+('l-1', 'b-other', 'log', '{"level":"info","message":"later"}', '2026-03-04 05:01:00')`,
+		`INSERT INTO telescope_entries_tags (entry_uuid, tag) VALUES ('q-1', 'Auth:1'), ('q-2', 'slow')`,
 	)
 }
 
@@ -334,10 +335,12 @@ func TestTelescopeListsAndFiltersEntries(t *testing.T) {
 			`{"type": "requests", "request_id": "b-old"}`,
 		).shows("r-old").
 			hides("r-new"),
-		"by id":        ask("telescope", `{"type": "requests", "id": "r-old"}`).shows("/old"),
-		"unknown id":   ask("telescope", `{"type": "requests", "id": "nope"}`).shows("No Telescope entry"),
-		"none":         ask("telescope", `{"type": "mail"}`).shows("No Telescope mail"),
-		"unknown type": ask("telescope", `{"type": "nope"}`).shows("type").fails(),
+		"by id":               ask("telescope", `{"type": "requests", "id": "r-old"}`).shows("/old"),
+		"unknown id":          ask("telescope", `{"type": "requests", "id": "nope"}`).shows("No Telescope entry"),
+		"none":                ask("telescope", `{"type": "mail"}`).shows("No matching Telescope"),
+		"slow past the limit": ask("telescope", `{"slow": true, "limit": 1}`).shows("q-2"),
+		"whole request":       ask("telescope", `{"request_id": "b-new"}`).shows("r-new", "q-1", "q-2").hides("r-old"),
+		"unknown type":        ask("telescope", `{"type": "nope"}`).shows("type").fails(),
 	})
 }
 
@@ -353,6 +356,22 @@ func TestTelescopePruneDeletesOnlyOldEntries(t *testing.T) {
 
 	client.check(t, map[string]toolCase{
 		"rest": ask("telescope", `{"type": "requests"}`).shows("r-new").hides("r-old"),
+	})
+}
+
+func TestTelescopePruneDeletesMoreThanOneBatch(t *testing.T) {
+	t.Parallel()
+
+	app := databaseApp(t,
+		`CREATE TABLE telescope_entries (sequence integer primary key, uuid varchar, batch_id varchar, type varchar, `+
+			`content text, created_at datetime)`,
+		`INSERT INTO telescope_entries (uuid, batch_id, type, content, created_at)
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
+SELECT 'u-' || i, 'b', 'log', '{}', '2026-03-01 00:00:00' FROM n`,
+	)
+
+	newToolClient(t, app).check(t, map[string]toolCase{
+		"all": ask(toolTelescopePrune, `{}`).shows("Pruned 2500 "),
 	})
 }
 

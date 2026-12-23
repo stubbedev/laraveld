@@ -36,7 +36,8 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Name: "telescope",
 		Description: "Query Laravel Telescope telemetry directly from the telescope_entries table: what happened in the " +
 			"past. Requires Telescope installed with the database storage driver, and says so otherwise. With `id`, " +
-			"returns one entry's full content; otherwise lists recent entries of the given `type`.",
+			"returns one entry's full content; otherwise lists the newest entries the filters select. `request_id` alone " +
+			"lists everything one request, job or command did.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, telescopeArgs{

@@ -1,28 +1,28 @@
 package telemetry
 
-import "testing"
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
 
-// slowQueryTimeKey is the query entry field isSlowQuery reads the duration from.
-const slowQueryTimeKey = "time"
-
-func TestIsSlowQuery(t *testing.T) {
+func TestOutlineKeepsWhatIsShort(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		content any
-		want    bool
-	}{
-		{map[string]any{"slow": true}, true},
-		{map[string]any{slowQueryTimeKey: float64(150)}, true},
-		{map[string]any{slowQueryTimeKey: float64(50)}, false},
-		{map[string]any{slowQueryTimeKey: "120.5"}, true},
-		{map[string]any{slowQueryTimeKey: "10"}, false},
-		{map[string]any{}, false},
-		{"not a map", false},
+	got := outline(map[string]any{
+		"uri": "/login", "status": 200, "headers": map[string]any{"host": "a", "accept": "b"},
+		"tags": []any{"one"}, "sql": strings.Repeat("é", maxOutlined),
+	})
+
+	want := map[string]any{
+		"uri": "/login", "status": 200, "headers": "{2 fields}",
+		"tags": "[1 items]", "sql": strings.Repeat("é", maxOutlined/2) + "…",
 	}
-	for i, c := range cases {
-		if got := isSlowQuery(c.content); got != c.want {
-			t.Errorf("case %d: got %v want %v", i, got, c.want)
-		}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("outline = %v, want %v", got, want)
+	}
+
+	if text := outline("not JSON"); text != "not JSON" {
+		t.Errorf("outline of a text = %v", text)
 	}
 }
