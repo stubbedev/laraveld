@@ -136,7 +136,7 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 		return mcptool.Result{}, fmt.Errorf("list the Telescope entries: %w", err)
 	}
 
-	entries := filterTelescopeEntries(res.Rows, telescopeEntryFilter(args))
+	entries := filterTelescopeEntries(res.Values, telescopeEntryFilter(args))
 	if len(entries) == 0 {
 		return mcptool.Text(fmt.Sprintf("No Telescope %s entries found.", args.Type)), nil
 	}
@@ -154,11 +154,11 @@ func telescopeEntryByID(ctx context.Context, dbConn *dbconn.DB, entryID string) 
 		return mcptool.Result{}, fmt.Errorf("read the Telescope entry %s: %w", entryID, err)
 	}
 
-	if len(res.Rows) == 0 {
+	if len(res.Values) == 0 {
 		return mcptool.Text("No Telescope entry with uuid " + entryID), nil
 	}
 
-	return mcptool.Data(rowToEntry(res.Rows[0])), nil
+	return mcptool.Data(rowToEntry(res.Values[0])), nil
 }
 
 // telescopeEntryFilter picks which listed entries to keep: only slow ones for

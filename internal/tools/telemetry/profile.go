@@ -265,12 +265,12 @@ func telescopeRequestProfiles(
 		return nil, fmt.Errorf("list the recorded requests: %w", err)
 	}
 
-	if len(reqRows.Rows) == 0 {
+	if len(reqRows.Values) == 0 {
 		return nil, nil
 	}
 
-	batches := make([]string, len(reqRows.Rows))
-	for i, row := range reqRows.Rows {
+	batches := make([]string, len(reqRows.Values))
+	for i, row := range reqRows.Values {
 		batches[i] = fmt.Sprint(row[0])
 	}
 
@@ -280,7 +280,7 @@ func telescopeRequestProfiles(
 	}
 
 	reqs := make([]profileReq, 0, len(batches))
-	for idx, row := range reqRows.Rows {
+	for idx, row := range reqRows.Values {
 		batch := batches[idx]
 		content := loosejson.Map(loosejson.Decode(fmt.Sprint(row[1])))
 		reqs = append(reqs, profileReq{
@@ -316,7 +316,7 @@ func telescopeBatchQueries(ctx context.Context, dbConn *dbconn.DB, batches []str
 
 	raws := map[string][]rawQuery{}
 
-	for _, row := range qRows.Rows {
+	for _, row := range qRows.Values {
 		batch := fmt.Sprint(row[0])
 		content := loosejson.Map(loosejson.Decode(fmt.Sprint(row[1])))
 		raws[batch] = append(raws[batch], rawQuery{

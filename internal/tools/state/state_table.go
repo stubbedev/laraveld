@@ -185,8 +185,8 @@ func orderTerm(driver dbconn.Driver, key sortKey) string {
 }
 
 func rowsToMaps(res *dbconn.Rows) []map[string]any {
-	out := make([]map[string]any, 0, len(res.Rows))
-	for _, row := range res.Rows {
+	out := make([]map[string]any, 0, len(res.Values))
+	for _, row := range res.Values {
 		rowMap := make(map[string]any, len(res.Columns))
 		for i, c := range res.Columns {
 			if i < len(row) {

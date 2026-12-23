@@ -29,17 +29,17 @@ func TestQueryReadOnlySQLite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = queryReadOnly(ctx, readOnlyDB, "INSERT INTO t VALUES (1) RETURNING id")
+	_, err = queryReadOnly(ctx, readOnlyDB, "INSERT INTO t VALUES (1) RETURNING id", 10)
 	if err == nil {
 		t.Error("write through queryReadOnly succeeded, want an error")
 	}
 
-	res, err := queryReadOnly(ctx, readOnlyDB, "SELECT count(*) FROM t")
+	res, err := queryReadOnly(ctx, readOnlyDB, "SELECT count(*) FROM t", 10)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
 
-	if got := res.Rows[0][0]; got != int64(0) {
+	if got := res.Values[0][0]; got != int64(0) {
 		t.Errorf("row count = %v, want 0", got)
 	}
 

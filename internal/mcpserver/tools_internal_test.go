@@ -73,31 +73,41 @@ func TestDatabaseToolsReadTheAppsDatabase(t *testing.T) {
 		`CREATE INDEX users_email_index ON users (email)`,
 		`INSERT INTO users (id, email) VALUES (1, 'ada@example.test')`,
 	)).check(t, map[string]toolCase{
-		"rows": ask(
+		"rows": ask(toolDBQuery, `{"query": "SELECT id, email FROM users"}`).
+			shows("count: 1", "rows[1]{id,email}:", "1,ada@example.test"),
+		"repeated column": ask(toolDBQuery, `{"query": "SELECT id, id FROM users"}`).shows("{id,id_2}"),
+		"no rows": ask(
 			toolDBQuery,
-			`{"query": "SELECT id, email FROM users"}`,
-		).shows("ada@example.test", "count: 1"),
-		"write refused": ask(
-			toolDBQuery,
-			`{"query": "DELETE FROM users"}`,
-		).shows("Refused", "DELETE").
-			fails(),
-		"second statement refused": ask(
-			toolDBQuery,
-			`{"query": "SELECT 1; DROP TABLE users"}`,
-		).shows("Refused").
-			fails(),
+			`{"query": "SELECT email FROM users WHERE id = 2"}`,
+		).shows("count: 0", "email"),
+		"write refused": ask(toolDBQuery, `{"query": "DELETE FROM users"}`).shows("Refused", "DELETE").fails(),
+		"second statement refused": ask(toolDBQuery, `{"query": "SELECT 1; DROP TABLE users"}`).
+			shows("Refused").fails(),
 		"query missing": ask(toolDBQuery, `{}`).shows("query").fails(),
-		"unknown table": ask(
-			toolDBQuery,
-			`{"query": "SELECT id FROM missing"}`,
-		).shows("no such table").
-			fails(),
-		"tables": ask(toolDBSchema, `{}`).shows(usersTable, "teams", "count: 2"),
-		"one table": ask(
+		"unknown table": ask(toolDBQuery, `{"query": "SELECT id FROM missing"}`).shows("no such table").fails(),
+		"tables":        ask(toolDBSchema, `{}`).shows(usersTable, "teams", "count: 2"),
+		"one table": ask(toolDBSchema, `{"table": "users"}`).
+			shows("email,varchar,1", "users_email_index,email,0,0", "team_id,teams,id"),
+		"similar tables": ask(
 			toolDBSchema,
-			`{"table": "users"}`,
-		).shows("email", "users_email_index", "teams"),
+			`{"table": "user"}`,
+		).shows("no such table: user", "similar: users").
+			fails(),
+		"nothing similar": ask(toolDBSchema, `{"table": "orders"}`).shows("omit `table` to list all 2").fails(),
+	})
+}
+
+func TestDBSchemaAddsTheTablePrefix(t *testing.T) {
+	t.Parallel()
+
+	path, _ := dbconntest.SQLite(t, `CREATE TABLE app_users (id integer primary key)`)
+
+	newToolClient(t, laraveltest.Files{
+		laravel.AppConfigFile("database"): `<?php return ['default' => 'sqlite', 'connections' => ['sqlite' => [` +
+			`'driver' => 'sqlite', 'prefix' => 'app_', 'database' => '` + path + `']]];`,
+	}).check(t, map[string]toolCase{
+		"without prefix": ask(toolDBSchema, `{"table": "users"}`).shows("table: app_users"),
+		"with prefix":    ask(toolDBSchema, `{"table": "app_users"}`).shows("table: app_users"),
 	})
 }
 
@@ -108,8 +118,8 @@ func TestDBQueryStopsAtTheRowLimit(t *testing.T) {
 		"truncated": ask(
 			toolDBQuery,
 			`{"query": "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) SELECT i FROM n"}`,
-		).shows("500", "truncated").
-			hides("501"),
+		).shows("count: 200", "first 200 rows").
+			hides("201"),
 	})
 }
 

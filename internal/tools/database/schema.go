@@ -1,18 +1,22 @@
 package database
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
 
-// queryReadOnly runs a db_query statement inside a read-only transaction that is
+// queryReadOnly reads the first limit rows of a db_query statement inside a read-only transaction that is
 // always rolled back, so the database itself backs up checkReadOnlyQuery: MySQL and
 // Postgres reject writes in a READ ONLY transaction, and SQLite (whose driver
 // ignores TxOptions.ReadOnly) gets query_only set on the connection instead.
-func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string) (*dbconn.Rows, error) {
+func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string, limit int) (*dbconn.Rows, error) {
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("acquire database connection: %w", err)
@@ -43,7 +47,7 @@ func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string) (*dbconn
 
 	defer func() { _ = readTx.Rollback() }()
 
-	rows, err := dbconn.Query(ctx, readTx, query)
+	rows, err := dbconn.QueryFirst(ctx, readTx, limit, query)
 	if err != nil {
 		return nil, fmt.Errorf("query the database: %w", err)
 	}
@@ -104,8 +108,8 @@ func listTables(ctx context.Context, sqlDB *dbconn.DB) ([]string, error) {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
 
-	out := make([]string, 0, len(res.Rows))
-	for _, r := range res.Rows {
+	out := make([]string, 0, len(res.Values))
+	for _, r := range res.Values {
 		out = append(out, fmt.Sprint(r[0]))
 	}
 
@@ -113,10 +117,10 @@ func listTables(ctx context.Context, sqlDB *dbconn.DB) ([]string, error) {
 }
 
 type tableDetail struct {
-	Table       string       `json:"table"`
-	Columns     *dbconn.Rows `json:"columns"`
-	Indexes     *dbconn.Rows `json:"indexes,omitempty"`
-	ForeignKeys *dbconn.Rows `json:"foreign_keys,omitempty"`
+	Table       string          `json:"table"`
+	Columns     []dbconn.Record `json:"columns"`
+	Indexes     []dbconn.Record `json:"indexes,omitempty"`
+	ForeignKeys []dbconn.Record `json:"foreign_keys,omitempty"`
 }
 
 // tableQueries are the statements describeTable runs for one table.
@@ -176,12 +180,23 @@ WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema=$1 AND tc.table_name=
 }
 
 func sqliteTableQueries(table string) tableQueries {
-	quoted := dbconn.SQLite.QuoteIdent(table)
+	args := []any{table}
 
 	return tableQueries{
-		columns:     schemaQuery{text: "PRAGMA table_info(" + quoted + ")", args: nil},
-		indexes:     schemaQuery{text: "PRAGMA index_list(" + quoted + ")", args: nil},
-		foreignKeys: schemaQuery{text: "PRAGMA foreign_key_list(" + quoted + ")", args: nil},
+		columns: schemaQuery{
+			text: `SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid`,
+			args: args,
+		},
+		indexes: schemaQuery{
+			text: `SELECT il.name AS index_name, ii.name AS column_name, il."unique", ii.seqno
+FROM pragma_index_list(?) il JOIN pragma_index_info(il.name) ii ORDER BY il.name, ii.seqno`,
+			args: args,
+		},
+		foreignKeys: schemaQuery{
+			text: `SELECT "from" AS column_name, "table" AS referenced_table, "to" AS referenced_column
+FROM pragma_foreign_key_list(?) ORDER BY id, seq`,
+			args: args,
+		},
 	}
 }
 
@@ -202,28 +217,83 @@ func describeTableQueries(driver dbconn.Driver, schema, table string) tableQueri
 }
 
 // describeTable returns columns, indexes, and foreign keys for one table.
-func describeTable(ctx context.Context, sqlDB *dbconn.DB, table string) (*tableDetail, error) {
+// Columns is empty when there is no such table.
+func describeTable(ctx context.Context, sqlDB *dbconn.DB, table string) (tableDetail, error) {
 	queries := describeTableQueries(sqlDB.Driver, sqlDB.Schema, table)
+	detail := tableDetail{Table: table, Columns: nil, Indexes: nil, ForeignKeys: nil}
 
-	cols, err := dbconn.Query(ctx, sqlDB, queries.columns.text, queries.columns.args...)
-	if err != nil {
-		return nil, fmt.Errorf("describe the columns of %s: %w", table, err)
+	for _, part := range []struct {
+		name  string
+		query schemaQuery
+		into  *[]dbconn.Record
+	}{
+		{name: "columns", query: queries.columns, into: &detail.Columns},
+		{name: "indexes", query: queries.indexes, into: &detail.Indexes},
+		{name: "foreign keys", query: queries.foreignKeys, into: &detail.ForeignKeys},
+	} {
+		rows, err := dbconn.Query(ctx, sqlDB, part.query.text, part.query.args...)
+		if err != nil {
+			return tableDetail{}, fmt.Errorf("read the %s of %s: %w", part.name, table, err)
+		}
+
+		// MySQL 8 names information_schema columns in upper case.
+		for i, column := range rows.Columns {
+			rows.Columns[i] = strings.ToLower(column)
+		}
+
+		*part.into = rows.Records()
 	}
 
-	return &tableDetail{
-		Table:       table,
-		Columns:     cols,
-		Indexes:     queryRowsOrNil(ctx, sqlDB, queries.indexes),
-		ForeignKeys: queryRowsOrNil(ctx, sqlDB, queries.foreignKeys),
-	}, nil
+	return detail, nil
 }
 
-// queryRowsOrNil runs a best-effort query, yielding nil when it fails.
-func queryRowsOrNil(ctx context.Context, db dbconn.Queryer, query schemaQuery) *dbconn.Rows {
-	res, err := dbconn.Query(ctx, db, query.text, query.args...)
-	if err != nil {
-		return nil
+var errNoSuchTable = errors.New("no such table")
+
+// describeNamed describes table, as named or with the connection's prefix.
+func describeNamed(ctx context.Context, sqlDB *dbconn.DB, table string) (tableDetail, error) {
+	for _, name := range slices.Compact([]string{table, sqlDB.Prefix + table}) {
+		detail, err := describeTable(ctx, sqlDB, name)
+		if err != nil || len(detail.Columns) > 0 {
+			return detail, err
+		}
 	}
 
-	return res
+	tables, err := listTables(ctx, sqlDB)
+	if err != nil {
+		return tableDetail{}, err
+	}
+
+	similar := similarNames(tables, table)
+	if len(similar) == 0 {
+		return tableDetail{}, fmt.Errorf("%w: %s; omit `table` to list all %d", errNoSuchTable, table, len(tables))
+	}
+
+	return tableDetail{}, fmt.Errorf("%w: %s; similar: %s", errNoSuchTable, table, strings.Join(similar, ", "))
+}
+
+// maxSimilar caps the names an error suggests.
+const maxSimilar = 10
+
+// similarNames are the names that share a word with name, which also matches as
+// its singular, the shortest first: those have the least besides the word.
+func similarNames(names []string, name string) []string {
+	var words []string
+
+	for word := range strings.SplitSeq(strings.ToLower(name), "_") {
+		if word = strings.TrimSuffix(word, "s"); word != "" {
+			words = append(words, word)
+		}
+	}
+
+	var similar []string
+
+	for _, candidate := range names {
+		if slices.ContainsFunc(words, func(word string) bool { return strings.Contains(candidate, word) }) {
+			similar = append(similar, candidate)
+		}
+	}
+
+	slices.SortStableFunc(similar, func(a, b string) int { return cmp.Compare(len(a), len(b)) })
+
+	return similar[:min(len(similar), maxSimilar)]
 }

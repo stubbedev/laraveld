@@ -5,7 +5,6 @@ package database
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
@@ -15,7 +14,8 @@ import (
 )
 
 // maxQueryRows caps rows returned by db_query to keep results readable.
-const maxQueryRows = 500
+// defaultQueryRows is how many rows db_query returns unless asked for more.
+const defaultQueryRows = 200
 
 const (
 	// databaseConfig is the config file of the app's connections.
@@ -50,7 +50,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 			"live data; use `telescope` for historical query telemetry.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
-	}, queryArgs{connectionArgs: anyConnection(), Query: ""}, query)
+	}, queryArgs{connectionArgs: anyConnection(), Query: "", Limit: defaultQueryRows}, query)
 }
 
 // connectionArgs are the arguments of a tool that opens a connection.
@@ -142,7 +142,7 @@ func schema(ctx context.Context, proj *laravel.Project, args schemaArgs) (mcptoo
 	defer func() { _ = sqlDB.Close() }()
 
 	if table := args.Table; table != "" {
-		detail, describeErr := describeTableWithPrefix(ctx, sqlDB, table)
+		detail, describeErr := describeNamed(ctx, sqlDB, table)
 		if describeErr != nil {
 			return mcptool.Result{}, describeErr
 		}
@@ -164,35 +164,11 @@ func schema(ctx context.Context, proj *laravel.Project, args schemaArgs) (mcptoo
 	}{sqlDB.Driver, sqlDB.Schema, sqlDB.Prefix, tables, len(tables)}), nil
 }
 
-// describeTableWithPrefix describes table; for apps with a table prefix it
-// retries with the prefix if the bare name matched nothing.
-func describeTableWithPrefix(ctx context.Context, sqlDB *dbconn.DB, table string) (*tableDetail, error) {
-	detail, err := describeTable(ctx, sqlDB, table)
-	if err != nil {
-		return nil, err
-	}
-
-	prefix := sqlDB.Prefix
-	if prefix == "" || hasColumns(detail) || strings.HasPrefix(table, prefix) {
-		return detail, nil
-	}
-
-	prefixed, err := describeTable(ctx, sqlDB, prefix+table)
-	if err == nil && hasColumns(prefixed) {
-		return prefixed, nil
-	}
-
-	return detail, nil
-}
-
-func hasColumns(detail *tableDetail) bool {
-	return detail.Columns != nil && len(detail.Columns.Rows) > 0
-}
-
 type queryArgs struct {
 	connectionArgs
 
-	Query string `json:"query" jsonschema:"A single read-only SQL statement."`
+	Query string `json:"query"          jsonschema:"A single read-only SQL statement."`
+	Limit int    `json:"limit,omitzero" jsonschema:"Most rows to return."              maximum:"5000" minimum:"1"`
 }
 
 func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.Result, error) {
@@ -215,23 +191,30 @@ func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.
 			"(SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/PRAGMA)."), nil
 	}
 
-	res, err := queryReadOnly(ctx, sqlDB, args.Query)
+	rows, err := queryReadOnly(ctx, sqlDB, args.Query, args.Limit)
 	if err != nil {
 		return mcptool.Result{}, err
 	}
 
-	truncated := false
-
-	if len(res.Rows) > maxQueryRows {
-		res.Rows = res.Rows[:maxQueryRows]
-		res.Count = maxQueryRows
-		truncated = true
+	if len(rows.Values) == 0 {
+		return mcptool.Data(emptyResult{Count: 0, Columns: rows.Columns}), nil
 	}
 
-	result := mcptool.Data(res)
-	if truncated {
-		result = result.WithNote(fmt.Sprintf("(truncated to first %d rows)", maxQueryRows))
+	result := mcptool.Data(queryResult{Count: len(rows.Values), Rows: rows.Records()})
+	if rows.More {
+		result = result.WithNote(fmt.Sprintf("(first %d rows; the query has more, see `limit`)", args.Limit))
 	}
 
 	return result, nil
+}
+
+type queryResult struct {
+	Count int             `json:"count"`
+	Rows  []dbconn.Record `json:"rows"`
+}
+
+// emptyResult still tells which columns a query without rows selects.
+type emptyResult struct {
+	Count   int      `json:"count"`
+	Columns []string `json:"columns"`
 }

@@ -1,17 +1,23 @@
 package dbconn
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // Rows is the result of any query: its columns and the value of each in every
-// row.
+// row. More reports that the query had further rows, which were not read.
 type Rows struct {
-	Columns []string `json:"columns"`
-	Rows    [][]any  `json:"rows"`
-	Count   int      `json:"count"`
+	Columns []string
+	Values  [][]any
+	More    bool
 }
 
 // Queryer is what Query reads through: a *sql.DB, *sql.Conn or *sql.Tx.
@@ -19,31 +25,45 @@ type Queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// Query runs an arbitrary SQL query and returns a generic column/row result,
-// with NULLs as nil and []byte stringified.
+// Query runs an arbitrary SQL query and returns its rows, with NULLs as nil,
+// []byte as strings and times as the database writes them.
 func Query(ctx context.Context, db Queryer, query string, args ...any) (*Rows, error) {
+	return readRows(ctx, db, math.MaxInt, query, args...)
+}
+
+// QueryFirst is Query for the first limit rows.
+func QueryFirst(ctx context.Context, db Queryer, limit int, query string) (*Rows, error) {
+	return readRows(ctx, db, limit, query)
+}
+
+func readRows(ctx context.Context, db Queryer, limit int, query string, args ...any) (*Rows, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("run query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	cols, err := rows.Columns()
+	types, err := rows.ColumnTypes()
 	if err != nil {
 		return nil, fmt.Errorf("read result columns: %w", err)
 	}
 
-	res := &Rows{Columns: cols, Rows: nil, Count: 0}
+	res := &Rows{Columns: columnNames(types), Values: nil, More: false}
+
 	for rows.Next() {
-		row, scanErr := scanRow(rows, len(cols))
+		if len(res.Values) == limit {
+			res.More = true
+
+			break
+		}
+
+		row, scanErr := scanRow(rows, types)
 		if scanErr != nil {
 			return nil, scanErr
 		}
 
-		res.Rows = append(res.Rows, row)
+		res.Values = append(res.Values, row)
 	}
-
-	res.Count = len(res.Rows)
 
 	err = rows.Err()
 	if err != nil {
@@ -53,11 +73,31 @@ func Query(ctx context.Context, db Queryer, query string, args ...any) (*Rows, e
 	return res, nil
 }
 
-// scanRow reads the current row generically, stringifying []byte values.
-func scanRow(rows *sql.Rows, width int) ([]any, error) {
-	raw := make([]any, width)
+// columnNames are the names of a result's columns, a repeated one numbered
+// from its second appearance.
+func columnNames(types []*sql.ColumnType) []string {
+	names := make([]string, len(types))
+	seen := make(map[string]int, len(types))
 
-	ptrs := make([]any, width)
+	for index, column := range types {
+		name := column.Name()
+		seen[name]++
+
+		if seen[name] > 1 {
+			name += "_" + strconv.Itoa(seen[name])
+		}
+
+		names[index] = name
+	}
+
+	return names
+}
+
+// scanRow reads the current row.
+func scanRow(rows *sql.Rows, types []*sql.ColumnType) ([]any, error) {
+	raw := make([]any, len(types))
+
+	ptrs := make([]any, len(types))
 	for i := range raw {
 		ptrs[i] = &raw[i]
 	}
@@ -67,11 +107,88 @@ func scanRow(rows *sql.Rows, width int) ([]any, error) {
 		return nil, fmt.Errorf("scan result row: %w", err)
 	}
 
-	for i, v := range raw {
-		if b, ok := v.([]byte); ok {
-			raw[i] = string(b)
-		}
+	for index, value := range raw {
+		raw[index] = readable(value, types[index].DatabaseTypeName())
 	}
 
 	return raw, nil
+}
+
+// readable is value, of a column of type databaseType, as JSON should show it.
+func readable(value any, databaseType string) any {
+	switch typed := value.(type) {
+	case []byte:
+		return string(typed)
+	case time.Time:
+		return typed.Format(timeLayout(databaseType))
+	default:
+		return value
+	}
+}
+
+// The column types whose times are not a plain date and time.
+const (
+	typeDate        = "DATE"
+	typeTimestampTZ = "TIMESTAMPTZ"
+)
+
+// timeLayout is how a column of type databaseType writes a time. Only a type
+// that stores a zone shows one: drivers read the others as UTC, which the app
+// may not have meant.
+func timeLayout(databaseType string) string {
+	switch strings.ToUpper(databaseType) {
+	case typeDate:
+		return time.DateOnly
+	case typeTimestampTZ:
+		return time.RFC3339Nano
+	default:
+		return time.DateTime + ".999999"
+	}
+}
+
+// Record is one row with the names of its columns, in their order.
+type Record struct {
+	columns []string
+	values  []any
+}
+
+// Records are the rows of r.
+func (r *Rows) Records() []Record {
+	records := make([]Record, len(r.Values))
+	for i, row := range r.Values {
+		records[i] = Record{columns: r.Columns, values: row}
+	}
+
+	return records
+}
+
+// MarshalJSON writes r as an object with a member for each column.
+func (r Record) MarshalJSON() ([]byte, error) {
+	var out bytes.Buffer
+
+	out.WriteByte('{')
+
+	for index, column := range r.columns {
+		if index > 0 {
+			out.WriteByte(',')
+		}
+
+		name, err := json.Marshal(column)
+		if err != nil {
+			return nil, fmt.Errorf("encode the column name %q: %w", column, err)
+		}
+
+		value, err := json.Marshal(r.values[index])
+		if err != nil {
+			return nil, fmt.Errorf("encode the value of %s: %w", column, err)
+		}
+
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(value)
+	}
+
+	out.WriteByte('}')
+
+	return out.Bytes(), nil
 }
