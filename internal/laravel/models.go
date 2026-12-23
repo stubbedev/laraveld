@@ -5,7 +5,11 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/stubbedev/phpkit/ast"
 	phplaravel "github.com/stubbedev/phpkit/laravel"
@@ -81,7 +85,36 @@ func (p *Project) factoryFor(name string) string {
 // class that is an Eloquent model, with its factory when one exists. A file
 // that does not parse contributes none.
 func (p *Project) Models() []Model {
-	var classes []scannedClass
+	paths := p.modelSources()
+	scans := make([][]scannedClass, len(paths))
+
+	var (
+		next    atomic.Int64
+		workers sync.WaitGroup
+	)
+
+	for range min(runtime.GOMAXPROCS(0), len(paths)) {
+		workers.Go(func() {
+			for index := next.Add(1) - 1; index < int64(len(paths)); index = next.Add(1) - 1 {
+				path := paths[index]
+
+				found, err := loadCached(p.cache, path, func(src []byte) ([]scannedClass, error) {
+					return p.scanModelFile(path, src)
+				})
+				if err == nil {
+					scans[index] = found
+				}
+			}
+		})
+	}
+
+	workers.Wait()
+
+	return p.resolveModels(slices.Concat(scans...))
+}
+
+func (p *Project) modelSources() []string {
+	var paths []string
 
 	for _, root := range modelScanRoots() {
 		_ = filepath.WalkDir(p.Path(root), func(path string, entry fs.DirEntry, err error) error {
@@ -90,23 +123,16 @@ func (p *Project) Models() []Model {
 				return fs.SkipDir
 			case entry.IsDir() && modelSkipDir(entry.Name()):
 				return fs.SkipDir
-			case entry.IsDir() || !strings.HasSuffix(path, PHPExt):
-				return nil
+			case !entry.IsDir() && strings.HasSuffix(path, PHPExt):
+				paths = append(paths, path)
 			default:
-			}
-
-			found, err := loadCached(p.cache, path, func(src []byte) ([]scannedClass, error) {
-				return p.scanModelFile(path, src)
-			})
-			if err == nil {
-				classes = append(classes, found...)
 			}
 
 			return nil
 		})
 	}
 
-	return p.resolveModels(classes)
+	return paths
 }
 
 func (p *Project) resolveModels(classes []scannedClass) []Model {
