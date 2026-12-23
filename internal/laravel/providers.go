@@ -68,14 +68,21 @@ func (p *Project) packageConfigMerges(vendor *vendorPackages) ([]configMerge, er
 		return nil, err
 	}
 
+	found := make([][]configMerge, len(providers))
+	failed := make([]error, len(providers))
+
+	inParallel(len(providers), func(index int) {
+		found[index], failed[index] = p.providerMerges(vendor.autoload, providers[index])
+	})
+
+	err = errors.Join(failed...)
+	if err != nil {
+		return nil, err
+	}
+
 	var registered, booted []configMerge
 
-	for _, class := range providers {
-		merges, err := p.providerMerges(vendor.autoload, class)
-		if err != nil {
-			return nil, err
-		}
-
+	for _, merges := range found {
 		for _, merge := range merges {
 			if merge.boot {
 				booted = append(booted, merge)
