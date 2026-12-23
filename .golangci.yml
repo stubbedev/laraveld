@@ -54,6 +54,16 @@ linters:
       comparison: true
     exhaustive:
       default-signifies-exhaustive: false
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^(fmt\.Print(|f|ln)|print|println)$
+        # A query is built, so that no SQL is written by hand. What the agent
+        # sends to db_query is the only text run as it is, by dbconn.QueryWindow.
+        - pattern: ^orm\.(RowQuery\.)?(FromRaw|SelectRaw|WhereRaw|OrWhereRaw|HavingRaw|Raw|RawExpr|RawOrder|SelectOn|Statement|StatementOn)$
+          msg: build the query with storm's typed methods
+        - pattern: ^(sql\.(DB|Conn|Tx)|dbconn\.DB)\.(Exec|Query|QueryRow|Prepare)(Context)?$
+          msg: build the query with storm and run it with dbconn's Select
     govet:
       enable-all: true
       disable:
@@ -112,6 +122,12 @@ linters:
   exclusions:
     generated: lax
     rules:
+      # Fixtures are written as the SQL that Laravel's migrations run, so that
+      # they do not depend on the builder under test.
+      - linters:
+          - forbidigo
+        path: _test\.go$|/dbconntest/
+        text: storm
       # SEP-2577 deprecates MCP roots as of protocol 2026-07-28, but they stay
       # functional for at least twelve months and are still how current
       # clients hand this server its workspace. Scoped to that SEP's URL so

@@ -317,8 +317,8 @@ func TestDatabaseDepthQueryLooksUpEachQueueOnMySQL(t *testing.T) {
 		check: func(t *testing.T, plan any, queues []string) {
 			t.Helper()
 
-			wantEach(t, plan, "access_type", mysqlAccessRef, len(queues))
-			wantEach(t, plan, "key", jobsQueueIndex, len(queues))
+			wantEach(t, plan, "access_type", mysqlAccessRef, len(queues)*jobStates)
+			wantEach(t, plan, "key", jobsQueueIndex, len(queues)*jobStates)
 			wantNone(t, plan, "using_temporary_table", true)
 			wantNone(t, plan, "using_filesort", true)
 		},
@@ -348,7 +348,7 @@ func TestDatabaseDepthQueryLooksUpEachQueueOnPgSQL(t *testing.T) {
 		check: func(t *testing.T, plan any, queues []string) {
 			t.Helper()
 
-			wantEach(t, plan, "Index Name", jobsQueueIndex, len(queues))
+			wantEach(t, plan, "Index Name", jobsQueueIndex, len(queues)*jobStates)
 			wantNone(t, plan, "Node Type", pgsqlSeqScan)
 			wantNone(t, plan, "Node Type", pgsqlSort)
 		},

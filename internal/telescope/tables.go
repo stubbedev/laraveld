@@ -1,6 +1,6 @@
 package telescope
 
-import "github.com/stubbedev/storm/orm"
+import "github.com/stubbedev/laraveld/internal/laravel/dbconn"
 
 // tables are Telescope's tables as one database connection names them.
 type tables struct {
@@ -11,46 +11,23 @@ type tables struct {
 // tablesWith are the tables of a connection that puts prefix before the name of
 // every table.
 func tablesWith(prefix string) tables {
-	entries, tags := prefixed(prefix, Entries.Table), prefixed(prefix, EntryTags.Table)
+	entries := dbconn.Renamed(Entries.Table, prefix+Entries.Name)
+	tags := dbconn.Renamed(EntryTags.Table, prefix+EntryTags.Name)
 
 	return tables{
 		entries: EntriesSchema{
 			Table:     entries,
-			Sequence:  columnOf(entries, Entries.Sequence),
-			UUID:      columnOf(entries, Entries.UUID),
-			BatchID:   columnOf(entries, Entries.BatchID),
-			Type:      columnOf(entries, Entries.Type),
-			Content:   columnOf(entries, Entries.Content),
-			CreatedAt: columnOf(entries, Entries.CreatedAt),
+			Sequence:  dbconn.ColumnOf(entries, Entries.Sequence),
+			UUID:      dbconn.ColumnOf(entries, Entries.UUID),
+			BatchID:   dbconn.ColumnOf(entries, Entries.BatchID),
+			Type:      dbconn.ColumnOf(entries, Entries.Type),
+			Content:   dbconn.ColumnOf(entries, Entries.Content),
+			CreatedAt: dbconn.ColumnOf(entries, Entries.CreatedAt),
 		},
 		tags: EntryTagsSchema{
 			Table:     tags,
-			EntryUUID: columnOf(tags, EntryTags.EntryUUID),
-			Tag:       columnOf(tags, EntryTags.Tag),
+			EntryUUID: dbconn.ColumnOf(tags, EntryTags.EntryUUID),
+			Tag:       dbconn.ColumnOf(tags, EntryTags.Tag),
 		},
 	}
-}
-
-func prefixed[M any, K comparable](prefix string, table *orm.Table[M, K]) *orm.Table[M, K] {
-	return &orm.Table[M, K]{
-		Name:           prefix + table.Name,
-		Connection:     table.Connection,
-		PrimaryKey:     table.PrimaryKey,
-		KeyType:        table.KeyType,
-		CreatedAt:      table.CreatedAt,
-		UpdatedAt:      table.UpdatedAt,
-		DeletedAt:      table.DeletedAt,
-		MorphAlias:     table.MorphAlias,
-		TimePrecision:  table.TimePrecision,
-		Columns:        table.Columns,
-		VirtualColumns: table.VirtualColumns,
-		NullZero:       table.NullZero,
-		Field:          table.Field,
-		State:          table.State,
-	}
-}
-
-// columnOf is table's column with the name and field of column.
-func columnOf[M any, K comparable, V any](table *orm.Table[M, K], column orm.Column[M, K, V]) orm.Column[M, K, V] {
-	return orm.NewColumn(table, column.Name(), column.Ptr)
 }

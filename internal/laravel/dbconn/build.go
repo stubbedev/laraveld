@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/stubbedev/storm/orm"
@@ -41,14 +42,19 @@ func (d Driver) SQL(query orm.RowQuery) (string, []any, error) {
 	return text, args, nil
 }
 
-// Select is the rows of query on db, as Query returns them.
+// Select is the rows of query on db, in the form QueryWindow gives them.
 func (db *DB) Select(ctx context.Context, query orm.RowQuery) (*Rows, error) {
-	text, args, err := db.Driver.SQL(query)
+	return db.Driver.Select(ctx, db, query)
+}
+
+// Select is the rows of query on database, a server of d's.
+func (d Driver) Select(ctx context.Context, database Queryer, query orm.RowQuery) (*Rows, error) {
+	text, args, err := d.SQL(query)
 	if err != nil {
 		return nil, err
 	}
 
-	return Query(ctx, db, text, args...)
+	return readRows(ctx, database, Window{Skip: 0, Limit: math.MaxInt}, text, args...)
 }
 
 // Count is how many rows a query has, counted up to a limit: Capped when it
@@ -58,29 +64,14 @@ type Count struct {
 	Capped bool
 }
 
-// CountSQL is the statement that counts the rows of query up to one past limit.
-func (d Driver) CountSQL(limit uint32, query orm.RowQuery) (string, []any, error) {
-	text, args, err := d.SQL(query.Limit(int(limit) + 1))
-	if err != nil {
-		return "", nil, err
-	}
-
-	return "SELECT COUNT(*) FROM (" + text + ") AS counted", args, nil
-}
-
 // CountUpTo counts the rows of query, reading no more than one past limit.
 func (db *DB) CountUpTo(ctx context.Context, limit uint32, query orm.RowQuery) (Count, error) {
-	text, args, err := db.Driver.CountSQL(limit, query)
+	found, err := db.Select(ctx, query.Limit(int(limit)+1))
 	if err != nil {
 		return Count{}, err
 	}
 
-	var total uint64
-
-	err = db.QueryRowContext(ctx, text, args...).Scan(&total)
-	if err != nil {
-		return Count{}, fmt.Errorf("count rows: %w", err)
-	}
+	total := uint64(len(found.Values))
 
 	return Count{Rows: min(total, uint64(limit)), Capped: total > uint64(limit)}, nil
 }

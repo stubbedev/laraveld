@@ -4,9 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"testing"
-)
 
-const eventsQuery = `SELECT at, day, body FROM events ORDER BY at DESC`
+	"github.com/stubbedev/storm/orm"
+)
 
 func eventsDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -35,7 +35,8 @@ func eventsDB(t *testing.T) *sql.DB {
 func TestQueryWritesTimesAsTheColumnStoresThem(t *testing.T) {
 	t.Parallel()
 
-	rows, err := Query(t.Context(), eventsDB(t), eventsQuery)
+	rows, err := SQLite.Select(t.Context(), eventsDB(t),
+		orm.From("events").Select("at", "day", "body").OrderByDesc("at"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestQueryWindowReadsOnlyItsRows(t *testing.T) {
 		{Skip: 1, Limit: 2}: {rows: 1, more: false},
 		{Skip: 5, Limit: 2}: {rows: 0, more: false},
 	} {
-		rows, err := QueryWindow(t.Context(), eventsDB(t), window, eventsQuery)
+		rows, err := QueryWindow(t.Context(), eventsDB(t), window, "SELECT at FROM events ORDER BY at DESC")
 		if err != nil || len(rows.Values) != want.rows || rows.More != want.more {
 			t.Errorf("%+v = %+v, %v; want %+v", window, rows, err, want)
 		}

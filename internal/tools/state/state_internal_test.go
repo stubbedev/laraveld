@@ -668,11 +668,6 @@ func stateQueryPlanCases(t *testing.T) []stateQueryPlanCase {
 
 	store := cacheStore{name: testCacheTable, config: map[string]any{laravel.TableKey: testCacheTable}}
 
-	count, countArgs, err := dbconn.SQLite.CountSQL(stateFailedCountLimit, failedRead.keys(testFailedTable))
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	jobs := sqliteStatement(t, waitingQuery(testJobsTable, waitingRead{
 		proj: nil, conn: queue.Connection{}, names: []string{testDefaultQueue, testOtherQueue},
 		from: jobPosition{Queue: 0, After: 1}, limit: stateListed,
@@ -692,7 +687,7 @@ func stateQueryPlanCases(t *testing.T) []stateQueryPlanCase {
 		},
 		{
 			name:   "failed jobs count",
-			query:  statement{text: count, args: countArgs},
+			query:  sqliteStatement(t, failedRead.keys(testFailedTable)),
 			search: sqliteScan + testFailedTable,
 		},
 		{

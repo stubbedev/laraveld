@@ -108,21 +108,21 @@ const queueIndexColumn = "laraveld_queue_index"
 // queue and reserved_at, which ends in the ID, and stops at its limit. A limit
 // on the first query of a union would hold for all of it, so that one is empty.
 func waitingQuery(table string, read waitingRead) orm.RowQuery {
+	jobs := queue.JobsNamed(table)
 	branch := func(index uint64) orm.RowQuery {
-		return orm.From(table).
-			Select(table + ".*").
-			SelectRaw(strconv.FormatUint(index, 10) + " AS " + queueIndexColumn)
+		return orm.FromTable(jobs).SelectCols(
+			jobs.ID, jobs.Queue, jobs.Payload, jobs.Attempts, jobs.ReservedAt, jobs.AvailableAt, jobs.CreatedAt,
+			orm.Val[queue.Job](strconv.FormatUint(index, 10)).As(queueIndexColumn),
+		)
 	}
 
-	query := branch(read.from.Queue).WhereRaw("1 = 0")
+	query := branch(read.from.Queue).WhereIn(jobs.ID.Name())
 	after := read.from.After
 
 	for slot, name := range read.remaining() {
 		query = query.UnionAll(branch(read.from.Queue+uint64(slot)).
-			Where(jobQueueColumn, orm.Eq, name).
-			WhereNull(jobReservedColumn).
-			Where(jobIDColumn, orm.Gt, after).
-			OrderBy(jobIDColumn).
+			WhereCond(jobs.Queue.Eq(name), jobs.ReservedAt.IsNull(), jobs.ID.Gt(after)).
+			OrderByCol(jobs.ID).
 			Limit(int(read.limit)))
 		after = 0
 	}

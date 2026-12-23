@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -20,15 +19,9 @@ type Rows struct {
 	More    bool
 }
 
-// Queryer is what Query reads through: a *sql.DB, *sql.Conn or *sql.Tx.
+// Queryer is what a query runs on: a *sql.DB, *sql.Conn or *sql.Tx.
 type Queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
-// Query runs an arbitrary SQL query and returns its rows, with NULLs as nil,
-// []byte as strings and times as the database writes them.
-func Query(ctx context.Context, db Queryer, query string, args ...any) (*Rows, error) {
-	return readRows(ctx, db, Window{Skip: 0, Limit: math.MaxInt}, query, args...)
 }
 
 // Window is which rows of a result to read: Limit rows after the first Skip.
@@ -37,7 +30,9 @@ type Window struct {
 	Limit int
 }
 
-// QueryWindow is Query for the rows in window.
+// QueryWindow runs query, SQL that the caller was given, and returns the rows in
+// window, with NULLs as nil, []byte as strings and times as the database writes
+// them.
 func QueryWindow(ctx context.Context, db Queryer, window Window, query string) (*Rows, error) {
 	return readRows(ctx, db, window, query)
 }

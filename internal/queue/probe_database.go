@@ -92,26 +92,53 @@ func (d *databaseProbe) Close() error {
 	return nil
 }
 
-// depthQuery counts, per queue, the rows a worker could take now (available
-// and due, or reserved at or before expiredBy), the rows reserved after
-// liveAfter, and the available rows not due yet. Each queue is its own
+// jobState is what a job counts as in a queue's Depth.
+type jobState string
+
+const (
+	jobPending  jobState = "pending"
+	jobReserved jobState = "reserved"
+	jobDelayed  jobState = "delayed"
+)
+
+// jobStates is how many states a job can count as.
+const jobStates = 3
+
+// depthQuery counts, per queue and state, the rows a worker could take now
+// (available and due, or reserved at or before expiredBy), the rows reserved
+// after liveAfter, and the available rows not due yet. Each count is its own
 // UNION ALL branch with an equality on queue, so every branch reads only its
 // queue's rows through jobs_queue_index.
 func depthQuery(table string, queues []string, cut cutoffs, now time.Time) orm.RowQuery {
-	branch := func(queue string) orm.RowQuery {
-		return orm.From(table).
-			Select("queue").
-			SelectRaw("COUNT(CASE WHEN (reserved_at IS NULL AND available_at <= ?) OR reserved_at <= ? THEN 1 END)",
-				now.Unix(), cut.expiredBy(now)).
-			SelectRaw("COUNT(CASE WHEN reserved_at > ? THEN 1 END)", cut.liveAfter(now)).
-			SelectRaw("COUNT(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 END)", now.Unix()).
-			Where("queue", orm.Eq, queue).
-			GroupBy("queue")
+	jobs := JobsNamed(table)
+	available := jobs.ReservedAt.IsNull()
+
+	count := func(queue string, state jobState, counted orm.Cond[Job]) orm.RowQuery {
+		return orm.FromTable(jobs).
+			SelectCols(
+				orm.Val[Job](queue).As("queue"),
+				orm.Val[Job](string(state)).As("state"),
+				orm.Count[Job]().As("jobs"),
+			).
+			WhereCond(orm.And(jobs.Queue.Eq(queue), counted))
 	}
 
-	query := branch(queues[0])
-	for _, queue := range queues[1:] {
-		query = query.UnionAll(branch(queue))
+	counts := make([]orm.RowQuery, 0, len(queues)*jobStates)
+
+	for _, queue := range queues {
+		counts = append(counts,
+			count(queue, jobPending, orm.Or(
+				orm.And(available, jobs.AvailableAt.Lte(now.Unix())),
+				jobs.ReservedAt.Lte(cut.expiredBy(now)),
+			)),
+			count(queue, jobReserved, jobs.ReservedAt.Gt(cut.liveAfter(now))),
+			count(queue, jobDelayed, orm.And(available, jobs.AvailableAt.Gt(now.Unix()))),
+		)
+	}
+
+	query := counts[0]
+	for _, other := range counts[1:] {
+		query = query.UnionAll(other)
 	}
 
 	return query
@@ -128,18 +155,38 @@ func scanDepths(rows *sql.Rows) (map[string]Depth, error) {
 	return counts, nil
 }
 
+var errJobState = errors.New("the depth query counted an unknown state")
+
 func readDepths(rows *sql.Rows) (map[string]Depth, error) {
 	counts := map[string]Depth{}
 
 	for rows.Next() {
-		var depth Depth
+		var (
+			queue string
+			state jobState
+			jobs  int64
+		)
 
-		err := rows.Scan(&depth.Queue, &depth.Pending, &depth.Reserved, &depth.Delayed)
+		err := rows.Scan(&queue, &state, &jobs)
 		if err != nil {
 			return nil, fmt.Errorf("scan queue depth: %w", err)
 		}
 
-		counts[depth.Queue] = depth
+		depth := counts[queue]
+		depth.Queue = queue
+
+		switch state {
+		case jobPending:
+			depth.Pending = jobs
+		case jobReserved:
+			depth.Reserved = jobs
+		case jobDelayed:
+			depth.Delayed = jobs
+		default:
+			return nil, fmt.Errorf("%w %q", errJobState, state)
+		}
+
+		counts[queue] = depth
 	}
 
 	err := rows.Err()

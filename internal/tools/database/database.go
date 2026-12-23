@@ -40,7 +40,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 			"`table`, returns its columns, indexes, and foreign keys. Supports mysql/mariadb, pgsql, and sqlite.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
-	}, schemaArgs{connectionArgs: anyConnection(), Table: ""}, schema)
+	}, schemaArgs{connectionArgs: anyConnection(), Table: ""}, describe)
 
 	workspace.AddTool(apps, set, mcptool.Spec{
 		Name: "db_query",
@@ -134,7 +134,7 @@ type schemaArgs struct {
 	Table string `json:"table,omitzero" jsonschema:"Table to describe. Omit to list all tables."`
 }
 
-func schema(ctx context.Context, proj *laravel.Project, args schemaArgs) (mcptool.Result, error) {
+func describe(ctx context.Context, proj *laravel.Project, args schemaArgs) (mcptool.Result, error) {
 	sqlDB, err := dbconn.OpenPinged(ctx, proj, args.Connection)
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("open the database: %w", err)
@@ -174,7 +174,7 @@ type queryArgs struct {
 }
 
 func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.Result, error) {
-	sqlDB, err := dbconn.OpenPinged(ctx, proj, args.Connection)
+	sqlDB, err := dbconn.OpenReadOnly(ctx, proj, args.Connection)
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("open the database: %w", err)
 	}

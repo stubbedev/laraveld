@@ -91,7 +91,7 @@ func TestDatabaseToolsReadTheAppsDatabase(t *testing.T) {
 		"unknown table": ask(toolDBQuery, `{"query": "SELECT id FROM missing"}`).shows("no such table").fails(),
 		"tables":        ask(toolDBSchema, `{}`).shows(usersTable, "teams", "count: 2"),
 		"one table": ask(toolDBSchema, `{"table": "users"}`).
-			shows("email,varchar,1", "users_email_index,email,0,0", "team_id,teams,id"),
+			shows("email,varchar,false", "name: users_email_index", "foreign_table: teams"),
 		"similar tables": ask(
 			toolDBSchema,
 			`{"table": "user"}`,

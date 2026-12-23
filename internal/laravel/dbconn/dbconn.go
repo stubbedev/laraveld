@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	// Registered with database/sql for the connections Open hands out.
 	"github.com/ajitpratap0/GoSQLX/pkg/sql/keywords"
@@ -88,6 +89,19 @@ type DB struct {
 // env-resolved); when that can't be read they come from the DB_* .env
 // variables.
 func Open(ctx context.Context, proj *laravel.Project, connection string) (*DB, error) {
+	return connect(ctx, proj, connection, sqliteReadWrite)
+}
+
+// sqliteAccess is the part of a SQLite data source name that says what its
+// connections may do.
+type sqliteAccess string
+
+const (
+	sqliteReadWrite sqliteAccess = ""
+	sqliteReadOnly  sqliteAccess = "?_pragma=query_only(1)"
+)
+
+func connect(ctx context.Context, proj *laravel.Project, connection string, access sqliteAccess) (*DB, error) {
 	settings := resolveSettings(ctx, proj, connection)
 	driver := settingsDriver(settings)
 
@@ -103,7 +117,7 @@ func Open(ctx context.Context, proj *laravel.Project, connection string) (*DB, e
 	case PgSQL:
 		sqlDB, schema, err = openPgSQL(settings)
 	case SQLite:
-		sqlDB, schema, err = openSQLite(proj, settings)
+		sqlDB, schema, err = openSQLite(proj, settings, access)
 	default:
 		return nil, fmt.Errorf(
 			"%w %q (supported: mysql, mariadb, pgsql, sqlite)",
@@ -132,14 +146,30 @@ func OpenPinged(ctx context.Context, proj *laravel.Project, connection string) (
 		return nil, err
 	}
 
-	err = handle.PingContext(ctx)
+	return handle.pinged(ctx)
+}
+
+// OpenReadOnly is OpenPinged for a handle whose SQLite connections refuse
+// writes. The other servers refuse them in a read-only transaction.
+func OpenReadOnly(ctx context.Context, proj *laravel.Project, connection string) (*DB, error) {
+	handle, err := connect(ctx, proj, connection, sqliteReadOnly)
 	if err != nil {
-		_ = handle.Close()
+		return nil, err
+	}
+
+	return handle.pinged(ctx)
+}
+
+// pinged is db once its server answers; it is closed when that fails.
+func (db *DB) pinged(ctx context.Context) (*DB, error) {
+	err := db.PingContext(ctx)
+	if err != nil {
+		_ = db.Close()
 
 		return nil, fmt.Errorf("could not connect to database: %w", err)
 	}
 
-	return handle, nil
+	return db, nil
 }
 
 // openMySQL opens a MySQL/MariaDB connection; the schema is the database name.
@@ -167,7 +197,8 @@ func openMySQL(settings map[string]any) (*sql.DB, string, error) {
 	return sqlDB, name, nil
 }
 
-// openPgSQL opens a Postgres connection; the schema is the search_path.
+// openPgSQL opens a Postgres connection; the schema is the first
+// of the search_path.
 func openPgSQL(settings map[string]any) (*sql.DB, string, error) {
 	name := laravel.PHPString(settings[keyDatabase])
 	if name == "" {
@@ -188,18 +219,20 @@ func openPgSQL(settings map[string]any) (*sql.DB, string, error) {
 	)
 	dsn.Host = net.JoinHostPort(host, port)
 	dsn.Path = "/" + name
-	dsn.RawQuery = url.Values{"sslmode": {ssl}}.Encode()
+	dsn.RawQuery = url.Values{"sslmode": {ssl}, "search_path": {schema}}.Encode()
 
 	sqlDB, err := sql.Open("pgx", dsn.String())
 	if err != nil {
 		return nil, "", fmt.Errorf("open pgsql connection: %w", err)
 	}
 
-	return sqlDB, schema, nil
+	first, _, _ := strings.Cut(schema, ",")
+
+	return sqlDB, strings.Trim(first, `" `), nil
 }
 
 // openSQLite opens the app's SQLite file, creating its directory if needed.
-func openSQLite(proj *laravel.Project, settings map[string]any) (*sql.DB, string, error) {
+func openSQLite(proj *laravel.Project, settings map[string]any, access sqliteAccess) (*sql.DB, string, error) {
 	path := laravel.PHPString(settings[keyDatabase])
 	if path == "" || path == ":memory:" {
 		path = proj.Path(sqliteDir, sqliteFile)
@@ -212,7 +245,7 @@ func openSQLite(proj *laravel.Project, settings map[string]any) (*sql.DB, string
 		return nil, "", fmt.Errorf("create sqlite database directory: %w", err)
 	}
 
-	sqlDB, err := sql.Open(string(SQLite), path)
+	sqlDB, err := sql.Open(string(SQLite), path+string(access))
 	if err != nil {
 		return nil, "", fmt.Errorf("open sqlite database: %w", err)
 	}

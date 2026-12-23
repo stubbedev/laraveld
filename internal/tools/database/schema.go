@@ -17,8 +17,8 @@ import (
 // queryReadOnly reads the rows of a db_query statement that are in window,
 // inside a read-only transaction that is always rolled back, so the database
 // itself backs up checkReadOnlyQuery: MySQL and Postgres reject writes in a
-// READ ONLY transaction, and SQLite (whose driver ignores TxOptions.ReadOnly)
-// gets query_only set on the connection instead.
+// READ ONLY transaction, and SQLite, whose driver ignores TxOptions.ReadOnly,
+// does on every connection of dbconn.OpenReadOnly.
 func queryReadOnly(
 	ctx context.Context, sqlDB *dbconn.DB, query string, window dbconn.Window,
 ) (*dbconn.Rows, error) {
@@ -33,16 +33,6 @@ func queryReadOnly(
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	if sqlDB.Driver == dbconn.SQLite {
-		_, err = conn.ExecContext(ctx, "PRAGMA query_only = ON")
-		if err != nil {
-			return nil, fmt.Errorf("make sqlite connection read-only: %w", err)
-		}
-		// The connection goes back to the pool on Close; don't leave it
-		// read-only for whoever takes it next.
-		defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA query_only = OFF") }()
 	}
 
 	readTx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelDefault, ReadOnly: true})
@@ -60,27 +50,54 @@ func queryReadOnly(
 	return rows, nil
 }
 
-// checkSessionEscapes runs checkStringEscapes with the sql_mode of conn, the
-// session that will run query.
-func checkSessionEscapes(ctx context.Context, conn *sql.Conn, query string) error {
-	var sqlMode string
+// sessionVariables is the view with the variables of the session: MySQL has it
+// in performance_schema, MariaDB in information_schema.
+const sessionVariables = "session_variables"
 
-	err := conn.QueryRowContext(ctx, "SELECT @@SESSION.sql_mode").Scan(&sqlMode)
+// checkSessionEscapes runs checkStringEscapes with the sql_mode of conn, the
+// session that will run query. Without a backslash no mode matters.
+func checkSessionEscapes(ctx context.Context, conn *sql.Conn, query string) error {
+	if !strings.Contains(query, `\`) {
+		return nil
+	}
+
+	schemas, err := dbconn.MySQL.Select(ctx, conn, orm.From("information_schema.tables").
+		Select(tableSchemaColumn).
+		WhereIn(tableSchemaColumn, "performance_schema", "information_schema").
+		Where(tableNameColumn, orm.Eq, sessionVariables).
+		OrderByDesc(tableSchemaColumn))
+	if err != nil {
+		return fmt.Errorf("find the session's variables: %w", err)
+	}
+
+	if len(schemas.Values) == 0 {
+		return errNoSessionVariables
+	}
+
+	modes, err := dbconn.MySQL.Select(ctx, conn, orm.From(fmt.Sprint(schemas.Values[0][0])+"."+sessionVariables).
+		Select("variable_value").
+		Where("variable_name", orm.Eq, "sql_mode"))
 	if err != nil {
 		return fmt.Errorf("read the session's sql_mode: %w", err)
 	}
 
-	return checkStringEscapes(query, sqlMode)
+	if len(modes.Values) == 0 {
+		return errNoSessionVariables
+	}
+
+	return checkStringEscapes(query, fmt.Sprint(modes.Values[0][0]))
 }
+
+var errNoSessionVariables = errors.New("the server does not tell the session's sql_mode")
 
 // listTablesQuery lists the schema's tables for a driver.
 func listTablesQuery(driver dbconn.Driver, schema string) orm.RowQuery {
 	if driver == dbconn.SQLite {
 		return orm.From("sqlite_master").
-			Select("name").
+			Select(nameColumn).
 			Where("type", orm.Eq, "table").
-			WhereRaw("name NOT LIKE 'sqlite_%'").
-			OrderBy("name")
+			Where(nameColumn, orm.NotLike, orm.EscapeLike("sqlite_")+"%").
+			OrderBy(nameColumn)
 	}
 
 	tables := orm.From("information_schema.tables").
@@ -122,104 +139,28 @@ const (
 	tableNameColumn   = "table_name"
 )
 
-// tableQueries read what describeTable tells of one table.
-type tableQueries struct {
-	columns, indexes, foreignKeys orm.RowQuery
-}
-
-func mysqlTableQueries(schema, table string) tableQueries {
-	about := func(view string) orm.RowQuery {
-		return orm.From("information_schema."+view).
-			Where(tableSchemaColumn, orm.Eq, schema).
-			Where(tableNameColumn, orm.Eq, table)
-	}
-
-	return tableQueries{
-		columns: about("columns").
-			Select("column_name", "column_type", "is_nullable", "column_default", "column_key", "extra").
-			OrderBy("ordinal_position"),
-		indexes: about("statistics").
-			Select("index_name", "column_name", "non_unique", "seq_in_index").
-			OrderBy("index_name").OrderBy("seq_in_index"),
-		foreignKeys: about("key_column_usage").
-			Select("column_name", "referenced_table_name", "referenced_column_name").
-			WhereNotNull("referenced_table_name"),
-	}
-}
-
-func pgsqlTableQueries(schema, table string) tableQueries {
-	return tableQueries{
-		columns: orm.From("information_schema.columns").
-			Select("column_name", "data_type", "is_nullable", "column_default").
-			Where(tableSchemaColumn, orm.Eq, schema).
-			Where(tableNameColumn, orm.Eq, table).
-			OrderBy("ordinal_position"),
-		indexes: orm.From("pg_indexes").
-			Select("indexname", "indexdef").
-			Where("schemaname", orm.Eq, schema).
-			Where("tablename", orm.Eq, table).
-			OrderBy("indexname"),
-		foreignKeys: orm.FromRaw(`information_schema.table_constraints tc
-JOIN information_schema.key_column_usage kcu
-  ON tc.constraint_name=kcu.constraint_name AND tc.table_schema=kcu.table_schema
-JOIN information_schema.constraint_column_usage ccu
-  ON ccu.constraint_name=tc.constraint_name AND ccu.table_schema=tc.table_schema`).
-			Select("kcu.column_name").
-			SelectRaw("ccu.table_name AS referenced_table").
-			SelectRaw("ccu.column_name AS referenced_column").
-			Where("tc.constraint_type", orm.Eq, "FOREIGN KEY").
-			Where("tc.table_schema", orm.Eq, schema).
-			Where("tc.table_name", orm.Eq, table),
-	}
-}
-
-func sqliteTableQueries(table string) tableQueries {
-	return tableQueries{
-		columns: orm.FromRaw("pragma_table_info(?)", table).
-			Select("name", "type", "notnull", "dflt_value", "pk").
-			OrderBy("cid"),
-		indexes: orm.FromRaw("pragma_index_list(?) il JOIN pragma_index_info(il.name) ii", table).
-			SelectRaw("il.name AS index_name").
-			SelectRaw("ii.name AS column_name").
-			SelectRaw(`il."unique"`).
-			SelectRaw("ii.seqno").
-			OrderBy("il.name").OrderBy("ii.seqno"),
-		foreignKeys: orm.FromRaw("pragma_foreign_key_list(?)", table).
-			SelectRaw(`"from" AS column_name`).
-			SelectRaw(`"table" AS referenced_table`).
-			SelectRaw(`"to" AS referenced_column`).
-			OrderBy("id").OrderBy("seq"),
-	}
-}
-
-func describeTableQueries(driver dbconn.Driver, schema, table string) tableQueries {
-	if driver == dbconn.MySQL {
-		return mysqlTableQueries(schema, table)
-	}
-
-	if driver == dbconn.PgSQL {
-		return pgsqlTableQueries(schema, table)
-	}
-
-	return sqliteTableQueries(table)
-}
-
 // describeTable returns columns, indexes, and foreign keys for one table.
 // Columns is empty when there is no such table.
 func describeTable(ctx context.Context, sqlDB *dbconn.DB, table string) (tableDetail, error) {
-	queries := describeTableQueries(sqlDB.Driver, sqlDB.Schema, table)
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return tableDetail{}, fmt.Errorf("acquire database connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	reader := tableReader{db: sqlDB, conn: conn, table: table}
 	detail := tableDetail{Table: table, Columns: nil, Indexes: nil, ForeignKeys: nil}
 
 	for _, part := range []struct {
-		name  string
-		query orm.RowQuery
-		into  *[]dbconn.Record
+		name string
+		read func(context.Context) (*dbconn.Rows, error)
+		into *[]dbconn.Record
 	}{
-		{name: "columns", query: queries.columns, into: &detail.Columns},
-		{name: "indexes", query: queries.indexes, into: &detail.Indexes},
-		{name: "foreign keys", query: queries.foreignKeys, into: &detail.ForeignKeys},
+		{name: columnsKey, read: reader.columns, into: &detail.Columns},
+		{name: "indexes", read: reader.indexes, into: &detail.Indexes},
+		{name: "foreign keys", read: reader.foreignKeys, into: &detail.ForeignKeys},
 	} {
-		rows, err := sqlDB.Select(ctx, part.query)
+		rows, err := part.read(ctx)
 		if err != nil {
 			return tableDetail{}, fmt.Errorf("read the %s of %s: %w", part.name, table, err)
 		}
