@@ -24,13 +24,16 @@
           );
         };
 
-        # buildGoModule fetches Go deps through the module proxy and hashes the
-        # resulting vendor tree; `vendorHash` pins that hash so the sandboxed build
-        # is reproducible. Bump after any `go get` / `go mod tidy` that changes
+        # The hash of the modules as they are downloaded. That of a vendor tree
+        # would also change with the packages the code imports.
+        proxyVendor = true;
+
+        # `vendorHash` pins the hash of the Go deps so the sandboxed build is
+        # reproducible. Bump after any `go get` / `go mod tidy` that changes
         # go.sum: `nix build` prints the expected hash on mismatch, or run
         # `just sync-flake`.
         # go-sum: 8807e9158c5fc0b67ccdf7a124673d4227007698b7c7e349caab90448d146299
-        vendorHash = "sha256-qfKhqsrzDDWczwCcDqKlGDPOfl8JOJ2TJcr7cdsp1TM=";
+        vendorHash = "sha256-QS2/RJLKk8D2hs9HRbVJIFJvweS2UBmbmN+b08geAgg=";
 
         subPackages = ["."];
 
