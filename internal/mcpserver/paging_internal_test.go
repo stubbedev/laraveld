@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -12,11 +11,14 @@ import (
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
 )
 
-var nextCursor = regexp.MustCompile(`next_cursor: (\S+)`)
-
 // pages calls tool with args until an answer has no next_cursor, and returns
 // what rows finds in each answer.
-func (c toolClient) pages(t *testing.T, tool string, args map[string]any, rows *regexp.Regexp) [][]string {
+func (c toolClient) pages(
+	t *testing.T,
+	tool string,
+	args map[string]any,
+	rows func(answer string) []string,
+) [][]string {
 	t.Helper()
 
 	const tooMany = 50
@@ -36,14 +38,14 @@ func (c toolClient) pages(t *testing.T, tool string, args map[string]any, rows *
 			t.Fatalf("%s(%s) = %s", tool, raw, got.text)
 		}
 
-		next := nextCursor.FindStringSubmatch(got.text)
-		pages = append(pages, rows.FindAllString(nextCursor.ReplaceAllString(got.text, ""), -1))
+		answer, after, more := strings.Cut(got.text, "next_cursor: ")
+		pages = append(pages, rows(answer))
 
-		if next == nil {
+		if !more {
 			return pages
 		}
 
-		args["cursor"] = next[1]
+		args["cursor"], _, _ = strings.Cut(after, "\n")
 	}
 
 	t.Fatalf("%s(%v) still has pages after %d", tool, args, tooMany)
@@ -54,14 +56,24 @@ func (c toolClient) pages(t *testing.T, tool string, args map[string]any, rows *
 // argLimit is the argument that sizes a page.
 const argLimit = "limit"
 
-// rowNumber finds the N of each rowN a page shows.
-var rowNumber = regexp.MustCompile(`\brow(\d)`)
+// rowNumbers are the N of each rowN in answer, a digit each.
+func rowNumbers(answer string) []string {
+	var found []string
+
+	for _, after := range strings.Split(answer, "row")[1:] {
+		if after != "" && '0' <= after[0] && after[0] <= '9' {
+			found = append(found, after[:1])
+		}
+	}
+
+	return found
+}
 
 // numbers are the rows each page shows, as "43|21|0".
 func numbers(pages [][]string) string {
 	shown := make([]string, len(pages))
 	for i, page := range pages {
-		shown[i] = strings.ReplaceAll(strings.Join(page, ""), "row", "")
+		shown[i] = strings.Join(page, "")
 	}
 
 	return strings.Join(shown, "|")
@@ -90,7 +102,7 @@ SELECT 'u', 'row' || i, 'request', '{}', '2026-03-04 05:00:00' FROM n`,
 	} {
 		test.args[argLimit] = 2
 
-		if got := numbers(client.pages(t, tool, test.args, rowNumber)); got != test.want {
+		if got := numbers(client.pages(t, tool, test.args, rowNumbers)); got != test.want {
 			t.Errorf("%s pages show rows %s, want %s", tool, got, test.want)
 		}
 	}
@@ -109,7 +121,7 @@ func TestLogPagesGoBackToTheFirstEntry(t *testing.T) {
 
 	for source, want := range map[string]string{"app": "34|12|0", "error": "4|3|2|1|0", sourceBrowser: "34|12|0"} {
 		args := map[string]any{"source": source, argLimit: 2}
-		if got := numbers(client.pages(t, toolLogs, args, rowNumber)); got != want {
+		if got := numbers(client.pages(t, toolLogs, args, rowNumbers)); got != want {
 			t.Errorf("source=%s pages show rows %s, want %s", source, got, want)
 		}
 	}
@@ -118,10 +130,14 @@ func TestLogPagesGoBackToTheFirstEntry(t *testing.T) {
 func TestRoutePagesHoldEveryRouteOnce(t *testing.T) {
 	t.Parallel()
 
-	names := regexp.MustCompile(`login,login|users\.show|api\.users\.store`)
+	names := func(answer string) []string {
+		return slices.DeleteFunc([]string{",login,", ",users.show,", ",api.users.store,"}, func(name string) bool {
+			return !strings.Contains(answer, name)
+		})
+	}
 	got := routesClient(t).pages(t, toolRoutes, map[string]any{argLimit: 2}, names)
 
-	want := [][]string{{"login,login", "users.show"}, {"api.users.store"}}
+	want := [][]string{{",login,", ",users.show,"}, {",api.users.store,"}}
 	if !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("pages = %v, want %v", got, want)
 	}
@@ -135,7 +151,7 @@ func TestProfilePagesHoldEveryRecordingOnce(t *testing.T) {
 		files[fmt.Sprintf("storage/clockwork/%d.json", i)] = fmt.Sprintf(`{"id":"row%d","method":"GET","uri":"/"}`, i)
 	}
 
-	pages := newToolClient(t, files).pages(t, "profile", map[string]any{argLimit: 2}, rowNumber)
+	pages := newToolClient(t, files).pages(t, "profile", map[string]any{argLimit: 2}, rowNumbers)
 
 	shown := slices.Sorted(slices.Values(slices.Concat(pages...)))
 	if got := numbers([][]string{shown}); len(pages) != 3 || got != "01234" {
@@ -153,7 +169,7 @@ func TestLogPagesGoPastWhatOnePageReads(t *testing.T) {
 	client := newToolClient(t, laraveltest.Files{appLogFile: text, browserLogFile: text})
 
 	for _, source := range []string{"app", sourceBrowser} {
-		pages := client.pages(t, toolLogs, map[string]any{"source": source, "search": "row"}, rowNumber)
+		pages := client.pages(t, toolLogs, map[string]any{"source": source, "search": "row"}, rowNumbers)
 		if got := numbers([][]string{slices.Concat(pages...)}); got != "10" || len(pages) < 3 {
 			t.Errorf("%s log pages show rows %v, want both with empty pages between", source, pages)
 		}

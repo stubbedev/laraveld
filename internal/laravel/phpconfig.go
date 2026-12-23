@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/stubbedev/phpkit/consteval"
 
+	"github.com/stubbedev/laraveld/internal/charset"
 	"github.com/stubbedev/laraveld/internal/truncate"
 )
 
-var configKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.*-]+$`)
+// isConfigKey reports whether key is safe to write into PHP code as it is.
+func isConfigKey(key string) bool {
+	return charset.Only(key, func(char rune) bool { return charset.Word(char) || strings.ContainsRune(".*-", char) })
+}
 
 // PHPExt is the extension of PHP source files.
 const PHPExt = ".php"
@@ -244,7 +247,7 @@ func (p *Project) ConfigFiles() ([]string, error) {
 // set to null is Found. It is the slow path for keys whose static read is
 // Lossy.
 func (p *Project) ConfigViaPHP(ctx context.Context, key string) (ConfigValue, error) {
-	if key == "" || !configKeyRe.MatchString(key) {
+	if !isConfigKey(key) {
 		return notFoundConfig(false), fmt.Errorf("%w %q", errConfigInvalidKey, key)
 	}
 

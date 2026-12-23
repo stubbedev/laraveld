@@ -67,3 +67,33 @@ func TestShortenedEntrySaysWhatItLeavesOut(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLogEntriesReadsWhatMonologWrites(t *testing.T) {
+	t.Parallel()
+
+	none := logEntry{Timestamp: "", Level: "", Channel: "", Message: "", offset: 0}
+
+	for line, want := range map[string]logEntry{
+		"[2026-03-04T05:06:07.123456+00:00] production.INFO: a: b.c": {
+			Timestamp: "2026-03-04T05:06:07.123456+00:00", Level: "info", Channel: "production", Message: "a: b.c", offset: 0,
+		},
+		"[2026-03-04 05:06:07] no level": {
+			Timestamp: "", Level: "", Channel: "", Message: "[2026-03-04 05:06:07] no level", offset: 0,
+		},
+		"[stacktrace]":             none,
+		"[2026-03-04] local.INFO:": none,
+	} {
+		entries := parseLogEntries(line)
+		if want == none {
+			if len(entries) != 0 {
+				t.Errorf("%q starts an entry: %+v", line, entries)
+			}
+
+			continue
+		}
+
+		if len(entries) != 1 || entries[0] != want {
+			t.Errorf("%q = %+v, want %+v", line, entries, want)
+		}
+	}
+}

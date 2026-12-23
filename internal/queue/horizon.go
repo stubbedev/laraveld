@@ -6,7 +6,6 @@ import (
 	"maps"
 	"math"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,7 +202,7 @@ func horizonEnvironment(environments map[string]any, appEnv string) (string, err
 	var matches []string
 
 	for _, pattern := range slices.Sorted(maps.Keys(environments)) {
-		if strings.Contains(pattern, horizonWildcard) && wildcardPattern(pattern).MatchString(appEnv) {
+		if strings.Contains(pattern, horizonWildcard) && matchesWildcard(pattern, appEnv) {
 			matches = append(matches, pattern)
 		}
 	}
@@ -219,13 +218,26 @@ func horizonEnvironment(environments map[string]any, appEnv string) (string, err
 	}
 }
 
-func wildcardPattern(pattern string) *regexp.Regexp {
+// matchesWildcard reports whether text is pattern with each wildcard replaced
+// by any text, empty included.
+func matchesWildcard(pattern, text string) bool {
 	parts := strings.Split(pattern, horizonWildcard)
-	for i, part := range parts {
-		parts[i] = regexp.QuoteMeta(part)
+	last := len(parts) - 1
+
+	rest, matches := strings.CutPrefix(text, parts[0])
+	if last == 0 {
+		return matches && rest == ""
 	}
 
-	return regexp.MustCompile("^" + strings.Join(parts, ".*") + "$")
+	for _, part := range parts[1:max(last, 1)] {
+		if !matches {
+			return false
+		}
+
+		_, rest, matches = strings.Cut(rest, part)
+	}
+
+	return matches && strings.HasSuffix(rest, parts[last])
 }
 
 type supervisor struct {

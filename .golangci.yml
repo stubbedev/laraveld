@@ -39,6 +39,11 @@ linters:
             - go.yaml.in/yaml/v3
             - golang.org/x/sys
             - modernc.org/sqlite
+        no-regexp:
+          list-mode: lax
+          deny:
+            - pkg: regexp
+              desc: parse with the strings package or internal/charset instead
     errcheck:
       check-type-assertions: true
       check-blank: false

@@ -151,17 +151,30 @@ final class Binary
         }
     }
 
+    /** The SHA-256 that sums, in the format of sha256sum, lists for asset. */
+    private static function listedChecksum(string $sums, string $asset): ?string
+    {
+        foreach (explode("\n", $sums) as $line) {
+            [$hash, $name] = explode(' ', rtrim($line), 2) + [1 => ''];
+            if (ltrim($name, ' *') === $asset && strlen($hash) === 64 && strspn($hash, '0123456789abcdef') === 64) {
+                return $hash;
+            }
+        }
+
+        return null;
+    }
+
     private static function fetchRelease(string $tag, string $asset, string $dir): string
     {
         $base = sprintf('https://github.com/%s/releases/download/%s', self::REPO, $tag);
         self::download("{$base}/checksums.txt", "{$dir}/checksums.txt");
-        $sums = (string) file_get_contents("{$dir}/checksums.txt");
-        if (!preg_match('/^([0-9a-f]{64})\s+\*?' . preg_quote($asset, '/') . '$/m', $sums, $m)) {
+        $expected = self::listedChecksum((string) file_get_contents("{$dir}/checksums.txt"), $asset);
+        if ($expected === null) {
             throw new \RuntimeException("{$asset} is not listed in {$tag} checksums.txt");
         }
         $file = "{$dir}/{$asset}";
         self::download("{$base}/{$asset}", $file);
-        if (!hash_equals($m[1], hash_file('sha256', $file))) {
+        if (!hash_equals($expected, hash_file('sha256', $file))) {
             throw new \RuntimeException("Checksum mismatch for {$asset} from {$tag}");
         }
 

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -114,10 +113,19 @@ func TestStatusColoursStatesWithoutShiftingColumns(t *testing.T) {
 		t.Errorf("running part is not coloured: %q", coloured)
 	}
 
-	got := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(coloured, "")
-	if want := render(uncolored); got != want {
+	if got, want := withoutColours(coloured), render(uncolored); got != want {
 		t.Errorf("table without its colours =\n%s\nwant\n%s", got, want)
 	}
+}
+
+// withoutColours is text without its SGR escape sequences.
+func withoutColours(text string) string {
+	parts := strings.Split(text, "\x1b[")
+	for i, part := range parts[1:] {
+		_, parts[i+1], _ = strings.Cut(part, "m")
+	}
+
+	return strings.Join(parts, "")
 }
 
 func TestApproximateKeepsTheTwoLargestUnits(t *testing.T) {

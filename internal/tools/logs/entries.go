@@ -2,13 +2,25 @@ package logs
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+	"time"
+
+	"github.com/stubbedev/laraveld/internal/charset"
 )
 
-// logEntryStart matches the start of a Laravel/Monolog line:
-// "[2024-01-02 15:04:05] local.ERROR: message".
-var logEntryStart = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}`)
+// startsEntry reports whether line opens a Laravel/Monolog entry:
+// "[2024-01-02 15:04:05] local.ERROR: message", or with a T before the time.
+func startsEntry(line string) bool {
+	const stamp = len("[" + time.DateTime)
+
+	if len(line) < stamp || line[0] != '[' {
+		return false
+	}
+
+	_, err := time.Parse(time.DateTime, strings.Replace(line[1:stamp], "T", " ", 1))
+
+	return err == nil
+}
 
 // maxLogTail caps how many bytes of a log file one page looks through.
 const maxLogTail = 2 << 20
@@ -23,23 +35,20 @@ type logEntry struct {
 	offset int
 }
 
-var headerRe = regexp.MustCompile(`^\[([^\]]+)\]\s+([^.]+)\.(\w+):\s?(.*)$`)
-
 // parseLogHeader splits an entry's first line into its fields and the start of
-// its message; a line that doesn't match the header shape is all message.
+// its message; a line that doesn't have the shape of a header is all message.
 func parseLogHeader(line string) (logEntry, string) {
-	match := headerRe.FindStringSubmatch(line)
-	if match == nil {
+	stamp, rest, hasStamp := strings.Cut(strings.TrimPrefix(line, "["), "] ")
+	channel, rest, hasChannel := strings.Cut(strings.TrimLeft(rest, " "), ".")
+	name, message, hasLevel := strings.Cut(rest, ":")
+
+	if !hasStamp || !hasChannel || !hasLevel || channel == "" || !charset.Only(name, charset.Word) {
 		return logEntry{Timestamp: "", Level: "", Channel: "", Message: "", offset: 0}, line
 	}
 
-	return logEntry{
-		Timestamp: match[1],
-		Level:     strings.ToLower(match[3]),
-		Channel:   match[2],
-		Message:   "",
-		offset:    0,
-	}, match[4]
+	header := logEntry{Timestamp: stamp, Level: strings.ToLower(name), Channel: channel, Message: "", offset: 0}
+
+	return header, strings.TrimPrefix(message, " ")
 }
 
 // parseLogEntries splits raw Laravel log text into entries (header line + any
@@ -66,7 +75,7 @@ func parseLogEntries(raw string) []logEntry {
 		next += len(line)
 
 		line = strings.TrimSuffix(line, "\n")
-		if logEntryStart.MatchString(line) {
+		if startsEntry(line) {
 			flush()
 
 			entry, first := parseLogHeader(line)

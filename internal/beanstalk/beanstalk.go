@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/stubbedev/laraveld/internal/charset"
 	"github.com/stubbedev/laraveld/internal/netconn"
 )
 
@@ -93,14 +93,18 @@ const (
 )
 
 var (
-	// tubeNameRe is the characters beanstalkd allows in a tube name; a name
-	// cannot start with a hyphen.
-	tubeNameRe = regexp.MustCompile(`^[A-Za-z0-9+/;.$_()][A-Za-z0-9\-+/;.$_()]*$`)
-
 	errTubeName  = errors.New("not a beanstalkd tube name")
 	errReply     = errors.New("unexpected beanstalkd reply")
 	errOutOfStep = errors.New("beanstalkd connection out of step after an earlier failure")
 )
+
+// isTubeName reports whether beanstalkd accepts name for a tube. A name cannot
+// start with a hyphen.
+func isTubeName(name string) bool {
+	return len(name) <= maxTubeName && !strings.HasPrefix(name, "-") && charset.Only(name, func(char rune) bool {
+		return charset.Word(char) || strings.ContainsRune("-+/;.$()", char)
+	})
+}
 
 // Dial connects to the beanstalkd server at addr. Every failure names the
 // address, since that is what a user needs to fix.
@@ -251,7 +255,7 @@ func (c *Conn) readReplies(tubes []string, read func(tube string) error) error {
 
 func validateTubes(tubes []string) error {
 	for _, tube := range tubes {
-		if len(tube) > maxTubeName || !tubeNameRe.MatchString(tube) {
+		if !isTubeName(tube) {
 			return fmt.Errorf("%w: %q", errTubeName, tube)
 		}
 	}

@@ -3,14 +3,15 @@ package state
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 
+	"github.com/stubbedev/laraveld/internal/charset"
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
 
-var identRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+// isIdentifier reports whether name is safe to write into SQL as it is.
+func isIdentifier(name string) bool { return charset.Only(name, charset.Word) }
 
 // tableFilter narrows readTable to the rows whose column holds one of vals.
 type tableFilter struct {
@@ -59,7 +60,7 @@ func readTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbc
 
 // openTable opens read's database connection and returns it with read's table
 // name, prefixed as the connection configures. The name is validated against
-// identRe, since it can't be bound as a parameter.
+// isIdentifier, since it can't be bound as a parameter.
 func openTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbconn.DB, string, error) {
 	sqlDB, err := dbconn.OpenPinged(ctx, proj, read.conn)
 	if err != nil {
@@ -67,7 +68,7 @@ func openTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbc
 	}
 
 	table := sqlDB.Prefix + read.table
-	if !identRe.MatchString(table) {
+	if !isIdentifier(table) {
 		_ = sqlDB.Close()
 
 		return nil, "", fmt.Errorf("%w table name %q", errStateUnsafeName, table)
@@ -161,17 +162,17 @@ func sampleQuery(driver dbconn.Driver, table string, read tableRead) (string, []
 	orderBy += orderTerm(driver, read.order)
 
 	// Every column: these are Laravel's own tables, whose columns vary by version.
-	//nolint:unqueryvet // table is identRe-validated; the full row is what the state tool shows
+	//nolint:unqueryvet // table is validated by isIdentifier; the full row is what the state tool shows
 	query := "SELECT * FROM " + table + where + " ORDER BY " + orderBy + " LIMIT " + strconv.Itoa(read.limit)
 
 	return driver.Rebind(query), args, nil
 }
 
-// checkColumns refuses the column names identRe does not match, since they
+// checkColumns refuses the column names isIdentifier does not accept, since they
 // can't be bound as parameters.
 func checkColumns(cols ...string) error {
 	for _, col := range cols {
-		if !identRe.MatchString(col) {
+		if !isIdentifier(col) {
 			return fmt.Errorf("%w column name %q", errStateUnsafeName, col)
 		}
 	}

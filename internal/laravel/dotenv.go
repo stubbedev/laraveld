@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+
+	"github.com/stubbedev/laraveld/internal/charset"
 )
 
 // The ways phpdotenv's EntryParser rejects an entry.
@@ -34,12 +36,6 @@ const phpTrimChars = " \t\n\r\x00\x0B"
 // dotEnvQuotedNameMinLen is the shortest name phpdotenv unquotes: a quote,
 // one character and a quote.
 const dotEnvQuotedNameMinLen = 3
-
-var (
-	dotEnvLineBreak = regexp.MustCompile(`\r\n|\n|\r`)
-	dotEnvName      = regexp.MustCompile(`\A[\p{Ll}\p{Lu}\p{M}\p{N}_.]+\z`)
-	dotEnvVariable  = regexp.MustCompile(`\A\$\{([a-zA-Z0-9_.]+)\}`)
-)
 
 // parseDotEnv reads a dotenv file's entries as phpdotenv 5 parses them: an
 // unquoted value ends at whitespace or #, a single-quoted one is literal, a
@@ -99,7 +95,8 @@ func dotEnvLines(content string) []dotEnvLine {
 		start   int
 	)
 
-	for index, line := range dotEnvLineBreak.Split(content, -1) {
+	unixLines := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(content)
+	for index, line := range strings.Split(unixLines, "\n") {
 		if len(buffer) == 0 {
 			start = index + 1
 
@@ -222,7 +219,7 @@ func parseDotEnvName(raw string) (string, error) {
 		name = name[1 : len(name)-1]
 	}
 
-	if !dotEnvName.MatchString(name) {
+	if !isDotEnvName(name) {
 		return "", errDotEnvName
 	}
 
@@ -252,17 +249,29 @@ func (value dotEnvValue) resolve(env environment) string {
 // resolveDotEnvVariable replaces the ${NAME} that text starts with by NAME's
 // value in env.
 func resolveDotEnvVariable(text string, env environment) string {
-	match := dotEnvVariable.FindStringSubmatchIndex(text)
-	if match == nil {
+	written, isVariable := strings.CutPrefix(text, "${")
+	name, rest, closed := strings.Cut(written, "}")
+
+	if !isVariable || !closed || !charset.Only(name, isDotEnvVariableChar) {
 		return text
 	}
 
-	set, found := env.lookup(text[match[2]:match[3]])
+	set, found := env.lookup(name)
 	if !found {
 		return text
 	}
 
-	return set + text[match[1]:]
+	return set + rest
+}
+
+func isDotEnvVariableChar(char rune) bool { return charset.Word(char) || char == '.' }
+
+// isDotEnvName reports whether phpdotenv accepts name: letters with a case,
+// marks and numbers of any script, underscores and dots.
+func isDotEnvName(name string) bool {
+	return charset.Only(name, func(char rune) bool {
+		return unicode.In(char, unicode.Ll, unicode.Lu, unicode.M, unicode.N) || char == '_' || char == '.'
+	})
 }
 
 // parseDotEnvValue is phpdotenv's value transducer over the trimmed raw

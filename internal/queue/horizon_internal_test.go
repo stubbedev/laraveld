@@ -303,3 +303,25 @@ func TestDetectGroupsReadsQueuesFrom(t *testing.T) {
 		t.Errorf("Config() error = %v, want the missing pointer named", err)
 	}
 }
+
+func TestMatchesWildcard(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		pattern, text string
+		want          bool
+	}{
+		{pattern: "*", text: "", want: true},
+		{pattern: "prod*", text: defaultAppEnv, want: true},
+		{pattern: "*-eu", text: "prod-eu", want: true},
+		{pattern: "p*-*u", text: "prod-eu", want: true},
+		{pattern: "a*a", text: "a", want: false},
+		{pattern: "a*b*b", text: "ab", want: false},
+		{pattern: "prod", text: defaultAppEnv, want: false},
+		{pattern: "l.*", text: "local", want: false},
+	} {
+		if got := matchesWildcard(test.pattern, test.text); got != test.want {
+			t.Errorf("matchesWildcard(%q, %q) = %v, want %v", test.pattern, test.text, got, test.want)
+		}
+	}
+}
