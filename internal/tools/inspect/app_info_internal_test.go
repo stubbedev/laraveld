@@ -21,7 +21,9 @@ func TestAppInfoReportsAppDebugAsTheBooleanTheAppReads(t *testing.T) {
 		proj := laraveltest.Project(t, laraveltest.Files{laravel.DotEnv: env, "config/app.php": appDebugConfig})
 
 		res, err := appInfo(
-			t.Context(), proj, appInfoArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON()},
+			t.Context(),
+			proj,
+			appInfoArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Transitive: false},
 		)
 		if err != nil {
 			t.Fatal(err)

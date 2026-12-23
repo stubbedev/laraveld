@@ -5,7 +5,6 @@ package laravel
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -34,9 +33,6 @@ const EnvExample = DotEnv + ".example"
 
 // ComposerLockFile is the app's composer lock file.
 const ComposerLockFile = "composer.lock"
-
-// ComposerManifestFile is the app's composer manifest, relative to its root.
-const ComposerManifestFile = "composer.json"
 
 // SpecificEnvFile is the env file Laravel loads instead of DotEnv for the
 // environment envName, when it exists.
@@ -281,38 +277,6 @@ func parsePhpunitEnv(raw []byte) (map[string]string, error) {
 	}
 
 	return out, nil
-}
-
-// ComposerPackage is one installed package as composer.lock records it.
-type ComposerPackage struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-// ComposerLock is the slice of composer.lock this package reads.
-type ComposerLock struct {
-	Packages    []ComposerPackage `json:"packages"`
-	PackagesDev []ComposerPackage `json:"packages-dev"` //nolint:tagliatelle // composer.lock's own key
-}
-
-// All returns the runtime and dev packages as one fresh slice. The lock is
-// shared through the file cache, so this never appends into its slices.
-func (lock *ComposerLock) All() []ComposerPackage {
-	return slices.Concat(lock.Packages, lock.PackagesDev)
-}
-
-// ComposerLock returns the parsed composer.lock (cached, read-only).
-func (p *Project) ComposerLock() (*ComposerLock, error) {
-	return loadCached(p.cache, p.Path(ComposerLockFile), func(raw []byte) (*ComposerLock, error) {
-		var lock ComposerLock
-
-		err := json.Unmarshal(raw, &lock)
-		if err != nil {
-			return nil, fmt.Errorf("parse composer.lock: %w", err)
-		}
-
-		return &lock, nil
-	})
 }
 
 // Composer packages whose installed files laraveld reads.

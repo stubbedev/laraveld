@@ -181,6 +181,20 @@ const (
 ]`
 )
 
+func TestAppInfoListsThePackagesTheAppRequires(t *testing.T) {
+	t.Parallel()
+
+	newToolClient(t, laraveltest.Files{
+		laravel.ComposerManifestFile: `{"require": {"laravel/framework": "^12"}, "require-dev": {"pestphp/pest": "*"}}`,
+		laravel.ComposerLockFile: `{"packages": [{"name": "laravel/framework", "version": "v12.3.0"},
+			{"name": "psr/log", "version": "3.0.0"}], "packages-dev": [{"name": "pestphp/pest", "version": "v4.0.0"}]}`,
+	}).check(t, map[string]toolCase{
+		"required": ask("app_info", `{}`).
+			shows("laravel_version: v12.3.0", "packages_installed: 3", "pestphp/pest,v4.0.0").hides("psr/log"),
+		"transitive": ask("app_info", `{"transitive": true}`).shows("psr/log,3.0.0", "pestphp/pest"),
+	})
+}
+
 func routesClient(t *testing.T) toolClient {
 	t.Helper()
 
@@ -196,10 +210,20 @@ func TestRoutesFiltersAndLocatesActions(t *testing.T) {
 	t.Parallel()
 
 	routesClient(t).check(t, map[string]toolCase{
-		"all":    ask(toolRoutes, `{}`).shows("login", "users.show", "api.users.store"),
-		"path":   ask(toolRoutes, `{"path": "API/"}`).shows("api.users.store").hides("users.show", "login"),
-		"method": ask(toolRoutes, `{"method": "post"}`).shows("api.users.store").hides("users.show"),
-		"name":   ask(toolRoutes, `{"name": "users.show"}`).shows(userController + ":4").hides("login"),
+		"all": ask(toolRoutes, `{}`).
+			shows("total: 3", "routes[3]{method,uri,name,action,action_file,domain}:", "users.show", "api.users.store"),
+		"first": ask(
+			toolRoutes,
+			`{"limit": 1}`,
+		).shows("total: 3", "first 1 routes", "login").
+			hides("users.show"),
+		"leading slash": ask(toolRoutes, `{"path": "/users"}`).shows("total: 2", "users.show", "api.users.store"),
+		"whole path":    ask(toolRoutes, `{"path": "/login"}`).shows("total: 1", "login"),
+		"action":        ask(toolRoutes, `{"action": "UserController@store"}`).shows("total: 1", "api.users.store"),
+		"middleware":    ask(toolRoutes, `{"name": "login", "middleware": true}`).shows("web"),
+		"path":          ask(toolRoutes, `{"path": "API/"}`).shows("api.users.store").hides("users.show", "login"),
+		"method":        ask(toolRoutes, `{"method": "post"}`).shows("api.users.store").hides("users.show"),
+		"name":          ask(toolRoutes, `{"name": "users.show"}`).shows(userController + ":4").hides("login"),
 	})
 }
 
@@ -256,10 +280,15 @@ class User extends Model
 namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 class Post extends Model { protected $table = 'articles'; }`,
+		"app/Models/UserSetting.php": `<?php
+namespace App\Models;
+use Illuminate\Database\Eloquent\Model;
+class UserSetting extends Model {}`,
 	}).check(t, map[string]toolCase{
-		"list":    ask("models", `{}`).shows("User", "articles", "count: 2").hides("email"),
-		"detail":  ask("models", `{"model": "user"}`).shows("email", "posts", "hasMany"),
-		"unknown": ask("models", `{"model": "Nope"}`).shows("No model matching"),
+		"list":            ask("models", `{}`).shows("User", "articles", "count: 3").hides("email"),
+		"detail":          ask("models", `{"model": "user"}`).shows("email", "posts", "hasMany").hides("UserSetting"),
+		"part of a class": ask("models", `{"model": "models"}`).shows("posts", "articles"),
+		"unknown":         ask("models", `{"model": "Nope"}`).shows("No model matching"),
 	})
 
 	newToolClient(t, laraveltest.Files{}).check(t, map[string]toolCase{

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,13 +16,37 @@ import (
 	"github.com/stubbedev/laraveld/internal/workspace"
 )
 
+//nolint:lll // struct tags cannot be wrapped
 type routesArgs struct {
 	workspace.AppArgs
 	mcptool.Rendering
 
-	Path   string `json:"path,omitzero"   jsonschema:"Filter by URI substring."`
-	Method string `json:"method,omitzero" jsonschema:"Filter by HTTP method, e.g. GET, POST."`
-	Name   string `json:"name,omitzero"   jsonschema:"Filter by route name substring."`
+	Path       string `json:"path,omitzero"       jsonschema:"URI substring; start with / to match from a segment."`
+	Method     string `json:"method,omitzero"     jsonschema:"HTTP method, e.g. GET, POST."`
+	Name       string `json:"name,omitzero"       jsonschema:"Route name substring."`
+	Action     string `json:"action,omitzero"     jsonschema:"Controller or method substring."`
+	Middleware bool   `json:"middleware,omitzero" jsonschema:"Also show each route's middleware."`
+	Limit      int    `json:"limit,omitzero"      jsonschema:"Most routes to return."                               maximum:"2000" minimum:"1"`
+}
+
+// defaultRoutes is how many routes the tool lists unless asked for more.
+const defaultRoutes = 100
+
+// route is one row of `route:list --json`, plus where its action is defined.
+type route struct {
+	Method     string `json:"method"`
+	URI        string `json:"uri"`
+	Name       string `json:"name"`
+	Action     string `json:"action"`
+	ActionFile string `json:"action_file"`
+	Domain     string `json:"domain"`
+}
+
+// guardedRoute is a route with its middleware.
+type guardedRoute struct {
+	route
+
+	Middleware []string `json:"middleware"`
 }
 
 func routes(ctx context.Context, proj *laravel.Project, args routesArgs) (mcptool.Result, error) {
@@ -32,29 +55,40 @@ func routes(ctx context.Context, proj *laravel.Project, args routesArgs) (mcptoo
 		return mcptool.Result{}, err
 	}
 
-	all = filterRoutes(all, args)
+	matching := slices.DeleteFunc(all, func(row guardedRoute) bool { return !args.match(row.route) })
+	shown := matching[:min(len(matching), args.Limit)]
+	locateActions(proj, shown)
 
-	// Best-effort: resolve each controller action to a clickable file:line so the
-	// caller can jump straight to the handler. Closures/unresolvable actions are
-	// left untouched.
-	psr4 := psr4Map(proj)
-	for _, route := range all {
-		if loc := resolveActionFile(proj, psr4, fmt.Sprint(route["action"])); loc != "" {
-			route["action_file"] = loc
+	answer := struct {
+		Total  int `json:"total"`
+		Routes any `json:"routes"`
+	}{Total: len(matching), Routes: shown}
+
+	if !args.Middleware {
+		plain := make([]route, len(shown))
+		for i, row := range shown {
+			plain[i] = row.route
 		}
+
+		answer.Routes = plain
 	}
 
-	return mcptool.Data(all), nil
+	result := mcptool.Data(answer)
+	if len(shown) < len(matching) {
+		result = result.WithNote(fmt.Sprintf("(first %d routes; narrow with a filter or raise `limit`)", len(shown)))
+	}
+
+	return result, nil
 }
 
 // routeList is the app's routes as `php artisan route:list --json` lists them.
-func routeList(ctx context.Context, proj *laravel.Project) ([]map[string]any, error) {
+func routeList(ctx context.Context, proj *laravel.Project) ([]guardedRoute, error) {
 	out, err := proj.Artisan(ctx, "route:list", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("list the routes: %w", err)
 	}
 
-	var all []map[string]any
+	var all []guardedRoute
 
 	err = json.Unmarshal([]byte(out), &all)
 	if err != nil {
@@ -64,89 +98,33 @@ func routeList(ctx context.Context, proj *laravel.Project) ([]map[string]any, er
 	return all, nil
 }
 
-// filterRoutes keeps the route:list rows matching the path/name/method
-// arguments (case-insensitive substring matches). It filters in place.
-func filterRoutes(all []map[string]any, args routesArgs) []map[string]any {
-	pathF := strings.ToLower(args.Path)
-	methodF := strings.ToUpper(args.Method)
-	nameF := strings.ToLower(args.Name)
-
-	if pathF == "" && methodF == "" && nameF == "" {
-		return all
+// match reports whether row passes every filter of a. Case does not matter.
+func (a routesArgs) match(row route) bool {
+	contains := func(value, want string) bool {
+		return strings.Contains(strings.ToLower(value), strings.ToLower(want))
 	}
 
-	matches := func(route map[string]any, field, want string, fold func(string) string) bool {
-		return want == "" || strings.Contains(fold(fmt.Sprint(route[field])), want)
-	}
-
-	return slices.DeleteFunc(all, func(route map[string]any) bool {
-		return !matches(route, "uri", pathF, strings.ToLower) ||
-			!matches(route, "name", nameF, strings.ToLower) ||
-			!matches(route, "method", methodF, strings.ToUpper)
-	})
+	return contains("/"+strings.TrimPrefix(row.URI, "/"), a.Path) && contains(row.Method, a.Method) &&
+		contains(row.Name, a.Name) && contains(row.Action, a.Action)
 }
 
-// psr4Dirs is a PSR-4 target, which composer.json allows as one directory or a
-// list of them.
-type psr4Dirs []string
-
-func (d *psr4Dirs) UnmarshalJSON(data []byte) error {
-	var one string
-
-	err := json.Unmarshal(data, &one)
-	if err == nil {
-		*d = psr4Dirs{one}
-
-		return nil
-	}
-
-	var many []string
-
-	err = json.Unmarshal(data, &many)
+// locateActions sets the ActionFile of each row whose controller it finds.
+func locateActions(proj *laravel.Project, rows []guardedRoute) {
+	manifest, err := proj.ComposerManifest()
 	if err != nil {
-		return fmt.Errorf("psr-4 target is neither a directory nor a list: %w", err)
+		return
 	}
 
-	*d = many
-
-	return nil
-}
-
-// composerAutoload is one autoload section of composer.json.
-type composerAutoload struct {
-	PSR4 map[string]psr4Dirs `json:"psr-4"` //nolint:tagliatelle // composer.json key
-}
-
-// composerManifest is the slice of composer.json psr4Map reads.
-type composerManifest struct {
-	Autoload    composerAutoload `json:"autoload"`
-	AutoloadDev composerAutoload `json:"autoload-dev"` //nolint:tagliatelle // composer.json key
-}
-
-// psr4Map reads composer.json's PSR-4 autoload prefixes (both autoload and
-// autoload-dev) into namespace-prefix → relative dirs. Empty on any error.
-func psr4Map(p *laravel.Project) map[string]psr4Dirs {
-	raw, err := os.ReadFile(p.Path(laravel.ComposerManifestFile))
-	if err != nil {
-		return nil
+	psr4 := manifest.PSR4()
+	for i := range rows {
+		rows[i].ActionFile = resolveActionFile(proj, psr4, rows[i].Action)
 	}
-
-	var doc composerManifest
-	if json.Unmarshal(raw, &doc) != nil {
-		return nil
-	}
-
-	out := map[string]psr4Dirs{}
-	maps.Copy(out, doc.Autoload.PSR4)
-	maps.Copy(out, doc.AutoloadDev.PSR4)
-
-	return out
 }
 
 // resolveActionFile maps a route action ("App\\Http\\Controllers\\X@method" or
 // an invokable "App\\Http\\Controllers\\X") to "relative/path.php:line" using the
 // PSR-4 map. Returns "" for closures or anything it can't resolve.
-func resolveActionFile(proj *laravel.Project, psr4 map[string]psr4Dirs, action string) string {
+func resolveActionFile(proj *laravel.Project, psr4 map[string]laravel.PSR4Dirs, action string) string {
 	if action == "" || !strings.Contains(action, "\\") {
 		return ""
 	}
@@ -183,7 +161,7 @@ func resolveActionFile(proj *laravel.Project, psr4 map[string]psr4Dirs, action s
 
 // longestPSR4Prefix returns the longest PSR-4 prefix class falls under (e.g.
 // App\Http\ over App\), or "" when none does.
-func longestPSR4Prefix(psr4 map[string]psr4Dirs, class string) string {
+func longestPSR4Prefix(psr4 map[string]laravel.PSR4Dirs, class string) string {
 	var best string
 
 	for prefix := range psr4 {
@@ -241,11 +219,9 @@ func absoluteURL(ctx context.Context, proj *laravel.Project, args absoluteURLArg
 			return mcptool.Result{}, rerr
 		}
 
-		for _, route := range all {
-			if fmt.Sprint(route["name"]) == name {
-				uri := strings.TrimLeft(fmt.Sprint(route["uri"]), "/")
-
-				return mcptool.Text(base + "/" + uri), nil
+		for _, row := range all {
+			if row.Name == name {
+				return mcptool.Text(base + "/" + strings.TrimLeft(row.URI, "/")), nil
 			}
 		}
 

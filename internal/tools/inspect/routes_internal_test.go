@@ -18,6 +18,17 @@ func testProject(t *testing.T, dir string) *laravel.Project {
 	return laraveltest.New(t, dir, laravel.Options{EnvName: "", PHP: nil, Cache: nil, ProcessEnv: nil})
 }
 
+func psr4Of(t *testing.T, proj *laravel.Project) map[string]laravel.PSR4Dirs {
+	t.Helper()
+
+	manifest, err := proj.ComposerManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return manifest.PSR4()
+}
+
 func TestResolveActionFile(t *testing.T) {
 	t.Parallel()
 
@@ -35,7 +46,7 @@ func TestResolveActionFile(t *testing.T) {
 	)
 
 	proj := testProject(t, dir)
-	psr4 := psr4Map(proj)
+	psr4 := psr4Of(t, proj)
 
 	cases := map[string]string{
 		// Longest prefix App\Http\ wins.
@@ -72,7 +83,7 @@ func TestResolveActionFilePSR4List(t *testing.T) {
 
 	proj := testProject(t, dir)
 
-	got := resolveActionFile(proj, psr4Map(proj), `App\Http\BarController@show`)
+	got := resolveActionFile(proj, psr4Of(t, proj), `App\Http\BarController@show`)
 	if want := "app/Http/BarController.php:3"; got != want {
 		t.Errorf("resolveActionFile = %q, want %q", got, want)
 	}

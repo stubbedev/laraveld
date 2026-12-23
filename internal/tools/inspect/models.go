@@ -13,11 +13,8 @@ import (
 // modelSummary is the list-mode row: lightweight so a large app doesn't flood
 // the context.
 type modelSummary struct {
-	Name      string `json:"name"`
 	Class     string `json:"class"`
-	Table     string `json:"table,omitempty"`
-	File      string `json:"file"`
-	Factory   string `json:"factory,omitempty"`
+	Table     string `json:"table"`
 	Relations int    `json:"relations"`
 }
 
@@ -28,7 +25,7 @@ type modelsArgs struct {
 	workspace.AppArgs
 	mcptool.Rendering
 
-	Model string `json:"model,omitzero" jsonschema:"Name or class substring for full detail. Omit to list all."`
+	Model string `json:"model,omitzero" jsonschema:"Model name, or class substring. Omit to list all."`
 }
 
 func models(_ context.Context, proj *laravel.Project, args modelsArgs) (mcptool.Result, error) {
@@ -54,35 +51,31 @@ func models(_ context.Context, proj *laravel.Project, args modelsArgs) (mcptool.
 	return mcptool.Data(map[string]any{
 		"count":         len(out),
 		modelsResultKey: out,
-		keyNote:         "Pass `model` (name or class substring) for full columns/casts/relations.",
+		keyNote:         "Pass `model` for a model's file, casts and relations. An empty table means Laravel's default name.",
 	}), nil
 }
 
-// matchModels returns the models whose name matches query (exactly or
-// case-insensitively) or whose class contains it.
+// matchModels returns the models called query, or when there is none those
+// whose class contains it. Case does not matter.
 func matchModels(found []laravel.Model, query string) []laravel.Model {
-	var matches []laravel.Model
-
-	for _, info := range found {
-		if info.Name == query || strings.EqualFold(info.Name, query) || strings.Contains(info.Class, query) {
-			matches = append(matches, info)
-		}
+	named := slices.DeleteFunc(slices.Clone(found), func(info laravel.Model) bool {
+		return !strings.EqualFold(info.Name, query) && !strings.EqualFold(info.Class, query)
+	})
+	if len(named) > 0 {
+		return named
 	}
 
-	return matches
+	part := strings.ToLower(query)
+
+	return slices.DeleteFunc(slices.Clone(found), func(info laravel.Model) bool {
+		return !strings.Contains(strings.ToLower(info.Class), part)
+	})
 }
 
 func summarizeModels(found []laravel.Model) []modelSummary {
-	out := make([]modelSummary, 0, len(found))
-	for _, info := range found {
-		out = append(out, modelSummary{
-			Name:      info.Name,
-			Class:     info.Class,
-			Table:     info.Table,
-			File:      info.File,
-			Factory:   info.Factory,
-			Relations: len(info.Relations),
-		})
+	out := make([]modelSummary, len(found))
+	for i, info := range found {
+		out[i] = modelSummary{Class: info.Class, Table: info.Table, Relations: len(info.Relations)}
 	}
 
 	return out

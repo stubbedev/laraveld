@@ -18,20 +18,21 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Name: "app_info",
 		Description: "Report the Laravel app's PHP version, Laravel version, environment (APP_NAME/APP_ENV from the " +
 			"env, app_debug as the boolean config('app.debug')), whether Telescope is installed, and the installed " +
-			"composer packages with versions. Read from composer.lock, the env and config/app.php; no app boot.",
+			"version of each composer package the app requires. No app boot.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
-	}, appInfoArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON()}, appInfo)
+	}, appInfoArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Transitive: false}, appInfo)
 
 	workspace.AddTool(apps, set, mcptool.Spec{
 		Name: "routes",
-		Description: "List the app's registered routes via `php artisan route:list --json`. Optionally filter by path, " +
-			"method, or route name (substring match). Each controller action also gets a best-effort `action_file` " +
-			"(relative path:line) resolved via composer PSR-4, for jumping straight to the handler.",
+		Description: "List the app's registered routes via `php artisan route:list --json`. The filters combine; `total` " +
+			"counts every match. `action_file` is the relative path:line of the controller method, empty when it is not " +
+			"in the app's own code.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, routesArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Path: "", Method: "", Name: "",
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Path: "", Method: "", Name: "", Action: "",
+		Middleware: false, Limit: defaultRoutes,
 	}, routes)
 
 	workspace.AddTool(apps, set, mcptool.Spec{
@@ -55,8 +56,8 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Name: "models",
 		Description: "Discover Eloquent models by parsing the app's PHP (no execution). Scans app/, Modules/, " +
 			"app/Modules/, and src/ for model classes regardless of namespace/folder. Omit `model` for a summary list; " +
-			"pass a name or class substring for full table, fillable, guarded, casts, and relationships. Each model also " +
-			"reports its `factory` path when database/factories/<Name>Factory.php exists.",
+			"pass a name for its file, table, fillable, guarded, casts, relationships and factory. A name no model has " +
+			"matches as a substring of the class.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, modelsArgs{AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Model: ""}, models)
