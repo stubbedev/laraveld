@@ -51,14 +51,27 @@ type host struct {
 // its processes gracefully; a second one kills every process group still
 // running and makes the exit code 130. Before the first child process starts,
 // a reaper process is started that stops every process group still running
-// once laraveld ends, however it ends.
+// once laraveld ends, however it ends. With gateName, Main passes the gate of a
+// child process instead, before it handles any signal, since those are for the
+// command behind the gate.
 func Main(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == gateName {
+		return passGate(args[1:], stderr)
+	}
+
 	signals := make(chan os.Signal, signalBuffer)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 
 	defer signal.Stop(signals)
 
-	groups := newGuardedGroupSet(reaper.NewGuard(spawnReaper))
+	gate, err := ownGate()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, statusPrefix+"%v\n", err)
+
+		return exitFailure
+	}
+
+	groups := newGuardedGroupSet(reaper.NewGuard(spawnReaper), gate)
 
 	exit := runSignalled(context.Background(), args, host{
 		stdin:          stdin,
@@ -79,7 +92,7 @@ func Main(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		spawnWatcher:   spawnWatcher,
 	}, signals)
 
-	err := groups.close()
+	err = groups.close()
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, statusPrefix+"%v\n", err)
 
@@ -174,14 +187,17 @@ type groupGuard interface {
 type groupSet struct {
 	mu      sync.Mutex
 	guard   groupGuard
+	gate    procgroup.Gate
 	live    map[*procgroup.Group]struct{}
 	stopped bool
 }
 
-func newGuardedGroupSet(guard groupGuard) *groupSet {
-	return &groupSet{mu: sync.Mutex{}, guard: guard, live: map[*procgroup.Group]struct{}{}, stopped: false}
+func newGuardedGroupSet(guard groupGuard, gate procgroup.Gate) *groupSet {
+	return &groupSet{mu: sync.Mutex{}, guard: guard, gate: gate, live: map[*procgroup.Group]struct{}{}, stopped: false}
 }
 
+// start runs spec once the guard has its group, so no command outlives
+// laraveld, whenever laraveld is killed.
 func (s *groupSet) start(spec procgroup.Spec) (*procgroup.Group, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -195,17 +211,9 @@ func (s *groupSet) start(spec procgroup.Spec) (*procgroup.Group, error) {
 		return nil, fmt.Errorf("run %q: %w", spec.Argv, err)
 	}
 
-	group, err := procgroup.Start(spec)
+	group, err := s.gate.Start(spec, s.guard.Watch)
 	if err != nil {
 		return nil, fmt.Errorf("run a child process: %w", err)
-	}
-
-	err = s.guard.Watch(group.PID())
-	if err != nil {
-		killErr := group.Kill()
-		<-group.Done()
-
-		return nil, errors.Join(fmt.Errorf("run %q: %w", spec.Argv, err), killErr)
 	}
 
 	s.live[group] = struct{}{}

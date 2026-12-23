@@ -53,6 +53,15 @@ type Group struct {
 // (nil inherits the current one), and nil Stdout or Stderr discards that
 // stream.
 func Start(spec Spec) (*Group, error) {
+	command, err := spec.command()
+	if err != nil {
+		return nil, err
+	}
+
+	return launch(command, spec.Argv)
+}
+
+func (spec Spec) command() (*exec.Cmd, error) {
 	if len(spec.Argv) == 0 {
 		return nil, ErrEmptyArgv
 	}
@@ -67,13 +76,21 @@ func Start(spec Spec) (*Group, error) {
 	cmd.SysProcAttr = new(syscall.SysProcAttr)
 	cmd.SysProcAttr.Setpgid = true
 
+	if cmd.Err != nil {
+		return nil, fmt.Errorf("start %q: %w", spec.Argv, cmd.Err)
+	}
+
+	return cmd, nil
+}
+
+func launch(cmd *exec.Cmd, argv []string) (*Group, error) {
 	err := cmd.Start()
 	if err != nil {
-		return nil, fmt.Errorf("start %q: %w", spec.Argv, err)
+		return nil, fmt.Errorf("start %q: %w", argv, err)
 	}
 
 	group := &Group{
-		argv:     spec.Argv,
+		argv:     argv,
 		pid:      cmd.Process.Pid,
 		done:     make(chan struct{}),
 		exitCode: unknownExit,

@@ -35,7 +35,7 @@ var built struct {
 var testReaper = reaper.NewGuard(spawnReaper)
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == reapName {
+	if len(os.Args) > 1 && (os.Args[1] == reapName || os.Args[1] == gateName) {
 		os.Exit(Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/laraveld/internal/procgroup"
 	"github.com/stubbedev/laraveld/internal/testwait"
 )
 
@@ -70,8 +71,12 @@ func (g *fakeGuard) releasedGroups() []int {
 	return slices.Clone(g.released)
 }
 
+func testGate() procgroup.Gate {
+	return procgroup.Gate{Argv: []string{os.Args[0], gateName}}
+}
+
 func newGroupSet() *groupSet {
-	return newGuardedGroupSet(testReaper)
+	return newGuardedGroupSet(testReaper, testGate())
 }
 
 func sleepArgv() []string {
@@ -86,7 +91,7 @@ func startGuarded(t *testing.T, guard *fakeGuard, argv []string) error {
 		quiet: false,
 	}, t.TempDir(), argv, nil)
 
-	group, err := newGuardedGroupSet(guard).start(spec)
+	group, err := newGuardedGroupSet(guard, testGate()).start(spec)
 	if err == nil {
 		t.Cleanup(func() {
 			killErr := group.Kill()
