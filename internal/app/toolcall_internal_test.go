@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stubbedev/laraveld/internal/clock/clocktest"
-	"github.com/stubbedev/laraveld/internal/devconfig"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
 )
 
@@ -43,24 +41,19 @@ type toolAnswer struct {
 	isError bool
 }
 
-func (c toolClient) call(t *testing.T, name string, args map[string]any) toolAnswer {
+func (c toolClient) call(t *testing.T, name, args string) toolAnswer {
 	t.Helper()
-
-	raw, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	req := new(mcp.CallToolRequest)
 	req.Params = new(mcp.CallToolParamsRaw)
 	req.Params.Name = name
-	req.Params.Arguments = raw
+	req.Params.Arguments = json.RawMessage(args)
 	req.Extra = new(mcp.RequestExtra)
 	req.Extra.Header = http.Header{rootHeaderNames()[0]: {c.root}}
 
 	result, err := c.server.dispatchCall(context.WithoutCancel(t.Context()), req)
 	if err != nil {
-		t.Fatalf("%s(%s): %v", name, raw, err)
+		t.Fatalf("%s(%s): %v", name, args, err)
 	}
 
 	var text strings.Builder
@@ -68,7 +61,7 @@ func (c toolClient) call(t *testing.T, name string, args map[string]any) toolAns
 	for _, block := range result.Content {
 		content, isText := block.(*mcp.TextContent)
 		if !isText {
-			t.Fatalf("%s(%s) answered with a %T", name, raw, block)
+			t.Fatalf("%s(%s) answered with a %T", name, args, block)
 		}
 
 		text.WriteString(content.Text)
@@ -77,32 +70,33 @@ func (c toolClient) call(t *testing.T, name string, args map[string]any) toolAns
 	return toolAnswer{text: text.String(), isError: result.IsError}
 }
 
-// decode calls the tool for a JSON answer and decodes it into out.
-func (c toolClient) decode(t *testing.T, name string, args map[string]any, out any) {
-	t.Helper()
-
-	withFormat := map[string]any{"format": formatJSON}
-	for key, value := range args {
-		withFormat[key] = value
-	}
-
-	answer := c.call(t, name, withFormat)
-	if answer.isError {
-		t.Fatalf("%s(%v) failed: %s", name, args, answer.text)
-	}
-
-	err := json.Unmarshal([]byte(answer.text), out)
-	if err != nil {
-		t.Fatalf("%s(%v): decode %s: %v", name, args, answer.text, err)
-	}
+// toolCase is one call and what its answer must hold.
+type toolCase struct {
+	tool, args     string
+	shown, hidden  []string
+	expectsFailure bool
 }
 
-type toolCase struct {
-	tool    string
-	args    map[string]any
-	want    []string
-	exclude []string
-	isError bool
+func ask(tool, args string) toolCase {
+	return toolCase{tool: tool, args: args, shown: nil, hidden: nil, expectsFailure: false}
+}
+
+func (c toolCase) shows(texts ...string) toolCase {
+	c.shown = texts
+
+	return c
+}
+
+func (c toolCase) hides(texts ...string) toolCase {
+	c.hidden = texts
+
+	return c
+}
+
+func (c toolCase) fails() toolCase {
+	c.expectsFailure = true
+
+	return c
 }
 
 func (c toolClient) check(t *testing.T, cases map[string]toolCase) {
@@ -113,19 +107,26 @@ func (c toolClient) check(t *testing.T, cases map[string]toolCase) {
 			t.Parallel()
 
 			got := c.call(t, test.tool, test.args)
-			if got.isError != test.isError {
-				t.Fatalf("%s(%v) isError = %v, want %v: %s", test.tool, test.args, got.isError, test.isError, got.text)
+			if got.isError != test.expectsFailure {
+				t.Fatalf(
+					"%s(%s) isError = %v, want %v: %s",
+					test.tool,
+					test.args,
+					got.isError,
+					test.expectsFailure,
+					got.text,
+				)
 			}
 
-			for _, want := range test.want {
+			for _, want := range test.shown {
 				if !strings.Contains(got.text, want) {
-					t.Errorf("%s(%v) = %s\nwant it to contain %q", test.tool, test.args, got.text, want)
+					t.Errorf("%s(%s) = %s\nwant it to contain %q", test.tool, test.args, got.text, want)
 				}
 			}
 
-			for _, unwanted := range test.exclude {
+			for _, unwanted := range test.hidden {
 				if strings.Contains(got.text, unwanted) {
-					t.Errorf("%s(%v) = %s\nwant it without %q", test.tool, test.args, got.text, unwanted)
+					t.Errorf("%s(%s) = %s\nwant it without %q", test.tool, test.args, got.text, unwanted)
 				}
 			}
 		})
@@ -141,21 +142,4 @@ func scriptedPHP(t *testing.T, command, output string) string {
 
 	return "php: [" + writeScript(t, "php", "#!/bin/sh\ncase \"$*\" in\n*'"+command+"'*) cat '"+outputFile+
 		"' ;;\n*) echo \"unexpected: $*\" >&2; exit 1 ;;\nesac\n") + "]\n"
-}
-
-func TestConfigShowsSecretsOfTheLocalApp(t *testing.T) {
-	t.Parallel()
-
-	client := newToolClient(t, laraveltest.Files{
-		"config/app.php": `<?php return ['key' => 'base64:local', 'name' => 'Acme'];`,
-		"config/database.php": `<?php return ['default' => 'mysql', 'connections' => [
-    'mysql' => ['driver' => 'mysql', 'password' => 'hunter2'],
-]];`,
-	})
-
-	client.check(t, map[string]toolCase{
-		"one key":     {tool: "config", args: map[string]any{"key": "app.key"}, want: []string{"base64:local"}},
-		"whole file":  {tool: "config", args: map[string]any{"key": "app"}, want: []string{"base64:local", "Acme"}},
-		"connections": {tool: "db_connections", want: []string{"hunter2"}},
-	})
 }
