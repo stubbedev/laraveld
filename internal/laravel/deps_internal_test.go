@@ -24,15 +24,12 @@ func goList(t *testing.T, args ...string) []string {
 }
 
 // The project model and the Redis client are shared by every command, so they
-// must not pull in the MCP server or its SDK.
+// must not pull in the MCP SDK, which every package of the MCP server imports.
 func TestNoMCPDependencies(t *testing.T) {
 	t.Parallel()
 
-	module := goList(t, "-m", "-f", "{{.Path}}")[0]
-	appPkg := module + "/internal/app"
-
 	for _, dep := range goList(t, "-deps", "-f", "{{.ImportPath}}", "./...", "../resp/...") {
-		if dep == appPkg || strings.HasPrefix(dep, appPkg+"/") || strings.HasPrefix(dep, mcpModulePrefix) {
+		if strings.HasPrefix(dep, mcpModulePrefix) {
 			t.Errorf("internal/laravel or internal/resp depends on %s", dep)
 		}
 	}

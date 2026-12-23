@@ -99,7 +99,7 @@ func TestResolveLossyConfigFallsBackToStatic(t *testing.T) {
 
 	got, note := workspace.ResolveConfig(t.Context(), proj, "app.name", static)
 	if got != static {
-		t.Errorf("resolveLossyConfig = %+v; want the static value", got)
+		t.Errorf("ResolveConfig = %+v; want the static value", got)
 	}
 
 	if !strings.Contains(note, "config/app.php") {

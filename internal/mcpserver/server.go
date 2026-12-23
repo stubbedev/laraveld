@@ -122,44 +122,29 @@ func Run(ctx context.Context, process workspace.Process, transport Transport) er
 	return transport.serve(ctx, tools)
 }
 
-// serverInstructions is the MCP initialize instructions text: one line per
-// entry, each newline-terminated.
+// serverInstructions is the MCP initialize instructions text: what the tool
+// descriptions, which every client also gets, cannot say one by one.
 const serverInstructions = "# laraveld\n" +
 	"\n" +
-	"Local Laravel development tooling. Inspect a Laravel app's packages, database, routes, config, logs, " +
-	"and (when installed) Telescope telemetry. Prefer these tools over shelling out to `php artisan`, " +
-	"`mysql`, or reading files by hand.\n" +
+	"Local Laravel development tooling. Prefer these tools over shelling out to `php artisan` or `mysql`, or " +
+	"reading logs and config files by hand.\n" +
 	"\n" +
-	"## Project root\n" +
+	"## Which app\n" +
 	"- Every tool operates on one Laravel app, resolved from the MCP workspace root (or the `X-Mcp-Root` " +
 	"HTTP header), falling back to the working directory. Over HTTP, set `X-Mcp-Root` per request to " +
 	"target different repos/worktrees from a single server.\n" +
+	"- `env` picks the app's environment: `env=testing` reads the test database and settings.\n" +
 	"\n" +
-	"## Tools\n" +
-	"- `doctor` — health-check: missing .env/APP_KEY, stale config/route/event caches, DB connectivity, " +
-	"vulnerable composer packages.\n" +
-	"- `profile` — per-request profiling from Clockwork/Debugbar: timing, query breakdown, slowest queries, " +
-	"N+1 detection.\n" +
-	"- `state` — live cache entries and queue/failed jobs (`kind=cache|queue`; database / redis / file " +
-	"backends).\n" +
-	"- `app_info` — PHP/Laravel versions and installed composer packages.\n" +
-	"- `db_connections` / `db_schema` / `db_query` — inspect the database directly (read-only SQL).\n" +
-	"- `models` — discover Eloquent models (table, fillable, casts, relationships) across app/, Modules/, " +
-	"src/.\n" +
-	"- `logs` — application + frontend logs (`source=app|error|browser`), and the output of the parts " +
-	"`laraveld up` runs (`source=dev`, `name`).\n" +
-	"- `dev_status` / `dev_restart` — what `laraveld up`, `serve`, `queue`, `ws` or `run` runs for the app " +
-	"and in which state, with ports, pids and queue backlogs; restart parts and wait until they run again.\n" +
-	"- `routes` / `config` / `absolute_url` — route, config, and URL introspection.\n" +
-	"- `artisan` — run allowlisted read-only artisan commands (about, db:show, migrate:status, " +
-	"queue:failed, …).\n" +
-	"- `docs_search` — search version-matched Laravel-ecosystem docs.\n" +
-	"- `telescope` — query Telescope telemetry (requests, queries, exceptions, jobs, …) when Telescope is " +
-	"installed; degrades cleanly when it is not. `telescope_prune` clears old entries.\n" +
-	"- `tinker` — execute arbitrary PHP in the app context when laravel/tinker is installed; degrades " +
-	"cleanly when it is not.\n" +
+	"## Where to start\n" +
+	"- Something is broken: `logs` with `source=error`, then `doctor`.\n" +
+	"- A request is slow or wrong: `profile` finds N+1 and slow queries; `telescope` with the `request_id` of " +
+	"an entry lists all that request did.\n" +
+	"- Finding code: `routes` with `path` gives the controller's file and line, `models` a model's table, " +
+	"casts and relations, `db_schema` the real columns.\n" +
+	"- The dev server or a worker misbehaves: `dev_status`, then `logs` with `source=dev`; `dev_restart` " +
+	"waits until the parts run again.\n" +
 	"\n" +
 	"## Notes\n" +
-	"- `db_query` is read-only (SELECT/SHOW/EXPLAIN/DESCRIBE only).\n" +
-	"- For historical \"what ran\" data (past queries, exceptions, jobs) use `telescope`; for live state " +
-	"use `db_query`/`db_schema`.\n"
+	"- Lists are shortened and say so. Narrow them with the filters before raising `limit`.\n" +
+	"- `db_query` and `artisan` only read. `tinker` can change state.\n" +
+	"- `telescope` is what happened in the past; `state`, `db_query` and `db_schema` are how it is now.\n"
