@@ -101,9 +101,6 @@ const (
 	jobDelayed  jobState = "delayed"
 )
 
-// jobStates is how many states a job can count as.
-const jobStates = 3
-
 // depthQuery counts, per queue and state, the rows a worker could take now
 // (available and due, or reserved at or before expiredBy), the rows reserved
 // after liveAfter, and the available rows not due yet. Each count is its own
@@ -123,17 +120,20 @@ func depthQuery(table string, queues []string, cut cutoffs, now time.Time) orm.R
 			WhereCond(orm.And(jobs.Queue.Eq(queue), counted))
 	}
 
-	counts := make([]orm.RowQuery, 0, len(queues)*jobStates)
-
-	for _, queue := range queues {
-		counts = append(counts,
+	states := func(queue string) []orm.RowQuery {
+		return []orm.RowQuery{
 			count(queue, jobPending, orm.Or(
 				orm.And(available, jobs.AvailableAt.Lte(now.Unix())),
 				jobs.ReservedAt.Lte(cut.expiredBy(now)),
 			)),
 			count(queue, jobReserved, jobs.ReservedAt.Gt(cut.liveAfter(now))),
 			count(queue, jobDelayed, orm.And(available, jobs.AvailableAt.Gt(now.Unix()))),
-		)
+		}
+	}
+
+	counts := states(queues[0])
+	for _, queue := range queues[1:] {
+		counts = append(counts, states(queue)...)
 	}
 
 	query := counts[0]

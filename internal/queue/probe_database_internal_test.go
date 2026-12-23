@@ -135,6 +135,9 @@ func backlog() ([]job, map[string]Depth) {
 	return jobs, want
 }
 
+// jobStates is how many states a job can count as, each its own lookup.
+const jobStates = 3
+
 type planServer struct {
 	driver  dbconn.Driver
 	isolate func(schema string) []string
