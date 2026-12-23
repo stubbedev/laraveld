@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"time"
 )
 
 type cacheEntry struct {
@@ -49,6 +50,12 @@ func loadCached[T any](cache *Cache, path string, parse func([]byte) (T, error))
 	})
 }
 
+// settled is how long ago a file must have changed for its result to be kept.
+// A later change to the same size within the same tick of the file system's
+// clock leaves no trace, and the slowest clocks tick every two seconds: exFAT,
+// before HFS+ with one.
+const settled = 2 * time.Second
+
 // deriveCached is loadCached for a result derive reads for itself, valid while
 // the file at path is unchanged.
 func deriveCached[T any](cache *Cache, path string, derive func() (T, error)) (T, error) {
@@ -77,6 +84,10 @@ func deriveCached[T any](cache *Cache, path string, derive func() (T, error)) (T
 	val, err := derive()
 	if err != nil {
 		return zero, err
+	}
+
+	if time.Since(info.ModTime()) < settled {
+		return val, nil
 	}
 
 	cache.mu.Lock()
