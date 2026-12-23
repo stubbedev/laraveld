@@ -18,13 +18,15 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/stubbedev/laraveld/internal/app"
 	"github.com/stubbedev/laraveld/internal/clock"
 	"github.com/stubbedev/laraveld/internal/devconfig"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
+	"github.com/stubbedev/laraveld/internal/mcpserver"
 	"github.com/stubbedev/laraveld/internal/rundir"
 	"github.com/stubbedev/laraveld/internal/testfs"
+	"github.com/stubbedev/laraveld/internal/tools/doctor"
 	"github.com/stubbedev/laraveld/internal/watchshare"
+	"github.com/stubbedev/laraveld/internal/workspace"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -53,10 +55,10 @@ type runResult struct {
 }
 
 type fakeServer struct {
-	transports []app.Transport
+	transports []mcpserver.Transport
 }
 
-func (f *fakeServer) serve(_ context.Context, transport app.Transport) error {
+func (f *fakeServer) serve(_ context.Context, _ workspace.Process, transport mcpserver.Transport) error {
 	f.transports = append(f.transports, transport)
 
 	return nil
@@ -68,7 +70,7 @@ func testHost(
 	t *testing.T,
 	stdinTerminal bool,
 	env map[string]string,
-	serveMCP func(context.Context, app.Transport) error,
+	serveMCP func(context.Context, workspace.Process, mcpserver.Transport) error,
 ) host {
 	t.Helper()
 
@@ -100,7 +102,7 @@ func testHost(
 			return out
 		},
 		serveMCP: serveMCP,
-		doctor:   app.CheckApp,
+		doctor:   doctor.Run,
 		groups:   newGroupSet(),
 		clock:    clock.System{},
 		openURL: func(_ context.Context, address string) error {
@@ -149,7 +151,7 @@ func TestNoCommandOnPipeSpeaksMCP(t *testing.T) {
 	stdinReader, stdinWriter := io.Pipe()
 	stdoutReader, stdoutWriter := io.Pipe()
 
-	process := testHost(t, false, nil, app.RunMCP)
+	process := testHost(t, false, nil, mcpserver.Run)
 	process.stdin = stdinReader
 	process.stdout = stdoutWriter
 
@@ -193,7 +195,7 @@ func TestMCPRepliesToRequestsWhenStdinClosesRightAfter(t *testing.T) {
 		`"capabilities":{},"clientInfo":{"name":"test","version":"1"}}}` + "\n"
 	listTools := `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
 
-	process := testHost(t, false, nil, app.RunMCP)
+	process := testHost(t, false, nil, mcpserver.Run)
 	process.stdin = io.NopCloser(strings.NewReader(initialize + listTools))
 
 	got := runWith(t, process, mcpName)
@@ -287,37 +289,37 @@ func TestHTTPSpellings(t *testing.T) {
 		name string
 		args []string
 		env  map[string]string
-		want app.HTTP
+		want mcpserver.HTTP
 	}{
 		{
 			name: "bare",
 			args: []string{"--http"},
 			env:  nil,
-			want: app.HTTP{Addr: app.DefaultHTTPAddr, Path: app.DefaultHTTPPath, Listening: nil},
+			want: mcpserver.HTTP{Addr: mcpserver.DefaultHTTPAddr, Path: mcpserver.DefaultHTTPPath, Listening: nil},
 		},
 		{
 			name: "address and path without slash",
 			args: []string{"--http=1.2.3.4:9", "--http-path=mcp2"},
 			env:  nil,
-			want: app.HTTP{Addr: "1.2.3.4:9", Path: "/mcp2", Listening: nil},
+			want: mcpserver.HTTP{Addr: "1.2.3.4:9", Path: "/mcp2", Listening: nil},
 		},
 		{
 			name: "flags win over env",
 			args: []string{"--http=1.2.3.4:9"},
 			env:  map[string]string{envHTTPAddr: envHTTPAddress, envHTTPPath: "/env"},
-			want: app.HTTP{Addr: "1.2.3.4:9", Path: "/env", Listening: nil},
+			want: mcpserver.HTTP{Addr: "1.2.3.4:9", Path: "/env", Listening: nil},
 		},
 		{
 			name: "truthy env",
 			args: nil,
 			env:  map[string]string{envHTTP: " Yes ", envHTTPPath: "/custom"},
-			want: app.HTTP{Addr: app.DefaultHTTPAddr, Path: "/custom", Listening: nil},
+			want: mcpserver.HTTP{Addr: mcpserver.DefaultHTTPAddr, Path: "/custom", Listening: nil},
 		},
 		{
 			name: "address env",
 			args: nil,
 			env:  map[string]string{envHTTPAddr: envHTTPAddress},
-			want: app.HTTP{Addr: envHTTPAddress, Path: app.DefaultHTTPPath, Listening: nil},
+			want: mcpserver.HTTP{Addr: envHTTPAddress, Path: mcpserver.DefaultHTTPPath, Listening: nil},
 		},
 	}
 
@@ -332,7 +334,7 @@ func TestHTTPSpellings(t *testing.T) {
 	}
 }
 
-func assertServesHTTP(t *testing.T, env map[string]string, args []string, want app.HTTP) {
+func assertServesHTTP(t *testing.T, env map[string]string, args []string, want mcpserver.HTTP) {
 	t.Helper()
 
 	server := new(fakeServer)
@@ -342,7 +344,7 @@ func assertServesHTTP(t *testing.T, env map[string]string, args []string, want a
 		t.Fatalf("%v: exit = %d, transports = %v, stderr = %s", args, got.exit, server.transports, got.stderr)
 	}
 
-	endpoint, ok := server.transports[0].(app.HTTP)
+	endpoint, ok := server.transports[0].(mcpserver.HTTP)
 	if !ok {
 		t.Fatalf("%v: transport = %#v, want HTTP", args, server.transports[0])
 	}
@@ -364,7 +366,7 @@ func TestMCPWithoutHTTPServesStdio(t *testing.T) {
 			t.Fatalf("%v: exit = %d, transports = %v", args, got.exit, server.transports)
 		}
 
-		want := app.Stdio{In: process.stdin, Out: process.stdout}
+		want := mcpserver.Stdio{In: process.stdin, Out: process.stdout}
 		if server.transports[0] != want {
 			t.Fatalf("%v: transport = %#v, want %#v", args, server.transports[0], want)
 		}
@@ -375,16 +377,21 @@ func TestQuietSilencesListening(t *testing.T) {
 	t.Parallel()
 
 	listened := func(args ...string) string {
-		process := testHost(t, false, nil, func(_ context.Context, transport app.Transport) error {
-			endpoint, ok := transport.(app.HTTP)
-			if !ok {
-				t.Fatalf("transport = %#v, want HTTP", transport)
-			}
+		process := testHost(
+			t,
+			false,
+			nil,
+			func(_ context.Context, _ workspace.Process, transport mcpserver.Transport) error {
+				endpoint, ok := transport.(mcpserver.HTTP)
+				if !ok {
+					t.Fatalf("transport = %#v, want HTTP", transport)
+				}
 
-			endpoint.Listening("http://127.0.0.1:1/mcp")
+				endpoint.Listening("http://127.0.0.1:1/mcp")
 
-			return nil
-		})
+				return nil
+			},
+		)
 
 		return runWith(t, process, args...).stderr
 	}
@@ -545,8 +552,8 @@ func TestExitCodes(t *testing.T) {
 		}
 	}
 
-	failing := func(err error) func(context.Context, app.Transport) error {
-		return func(context.Context, app.Transport) error { return err }
+	failing := func(err error) func(context.Context, workspace.Process, mcpserver.Transport) error {
+		return func(context.Context, workspace.Process, mcpserver.Transport) error { return err }
 	}
 
 	for err, want := range map[error]int{errTestCause: exitFailure, context.Canceled: exitInterrupted} {

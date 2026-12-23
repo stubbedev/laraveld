@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/stubbedev/laraveld/internal/app"
+	"github.com/stubbedev/laraveld/internal/mcpserver"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -52,9 +52,9 @@ func newMCPCmd(env *Env) *cobra.Command {
 
 func (f *mcpFlags) register(flags *pflag.FlagSet) {
 	flags.StringVar(&f.addr, httpFlag, "",
-		"serve over HTTP: bare on "+app.DefaultHTTPAddr+", or --"+httpFlag+"=host:port")
-	flags.Lookup(httpFlag).NoOptDefVal = app.DefaultHTTPAddr
-	flags.StringVar(&f.path, httpPathFlag, "", "HTTP endpoint path (default "+app.DefaultHTTPPath+")")
+		"serve over HTTP: bare on "+mcpserver.DefaultHTTPAddr+", or --"+httpFlag+"=host:port")
+	flags.Lookup(httpFlag).NoOptDefVal = mcpserver.DefaultHTTPAddr
+	flags.StringVar(&f.path, httpPathFlag, "", "HTTP endpoint path (default "+mcpserver.DefaultHTTPPath+")")
 }
 
 func (f *mcpFlags) requested(getenv func(string) string) bool {
@@ -68,28 +68,32 @@ func (f *mcpFlags) run(ctx context.Context, env *Env) error {
 	if ok {
 		endpoint.Listening = func(url string) { env.Output().Statusf("listening on %s (MCP Streamable HTTP)", url) }
 
-		return env.process.serveMCP(ctx, endpoint)
+		return env.process.serveMCP(ctx, env.workspaceProcess(), endpoint)
 	}
 
-	return env.process.serveMCP(ctx, app.Stdio{In: env.process.stdin, Out: env.process.stdout})
+	return env.process.serveMCP(
+		ctx,
+		env.workspaceProcess(),
+		mcpserver.Stdio{In: env.process.stdin, Out: env.process.stdout},
+	)
 }
 
-func (f *mcpFlags) endpoint(getenv func(string) string) (app.HTTP, bool) {
+func (f *mcpFlags) endpoint(getenv func(string) string) (mcpserver.HTTP, bool) {
 	addr := cmp.Or(f.addr, getenv(envHTTPAddr))
 	if addr == "" && truthy(getenv(envHTTP)) {
-		addr = app.DefaultHTTPAddr
+		addr = mcpserver.DefaultHTTPAddr
 	}
 
 	if addr == "" {
-		return app.HTTP{Addr: "", Path: "", Listening: nil}, false
+		return mcpserver.HTTP{Addr: "", Path: "", Listening: nil}, false
 	}
 
-	path := cmp.Or(f.path, getenv(envHTTPPath), app.DefaultHTTPPath)
+	path := cmp.Or(f.path, getenv(envHTTPPath), mcpserver.DefaultHTTPPath)
 	if !strings.HasPrefix(path, httpPathLeading) {
 		path = httpPathLeading + path
 	}
 
-	return app.HTTP{Addr: addr, Path: path, Listening: nil}, true
+	return mcpserver.HTTP{Addr: addr, Path: path, Listening: nil}, true
 }
 
 func truthy(value string) bool {

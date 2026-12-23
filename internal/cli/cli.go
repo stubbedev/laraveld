@@ -13,11 +13,13 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/stubbedev/laraveld/internal/app"
 	"github.com/stubbedev/laraveld/internal/clock"
+	"github.com/stubbedev/laraveld/internal/mcpserver"
 	"github.com/stubbedev/laraveld/internal/procgroup"
 	"github.com/stubbedev/laraveld/internal/reaper"
+	"github.com/stubbedev/laraveld/internal/tools/doctor"
 	"github.com/stubbedev/laraveld/internal/watchshare"
+	"github.com/stubbedev/laraveld/internal/workspace"
 )
 
 const signalBuffer = 2
@@ -35,8 +37,8 @@ type host struct {
 	stderrWidth    int
 	getenv         func(key string) string
 	environ        func() []string
-	serveMCP       func(ctx context.Context, transport app.Transport) error
-	doctor         func(ctx context.Context, request app.DoctorRequest) (app.DoctorReport, error)
+	serveMCP       func(ctx context.Context, process workspace.Process, transport mcpserver.Transport) error
+	doctor         func(ctx context.Context, process workspace.Process, request doctor.Request) (doctor.Report, error)
 	groups         *groupSet
 	clock          clock.Clock
 	openURL        opener
@@ -69,8 +71,8 @@ func Main(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		stderrWidth:    terminalWidth(stderr),
 		getenv:         os.Getenv,
 		environ:        os.Environ,
-		serveMCP:       app.RunMCP,
-		doctor:         app.CheckApp,
+		serveMCP:       mcpserver.Run,
+		doctor:         doctor.Run,
 		groups:         groups,
 		clock:          clock.System{},
 		openURL:        openInBrowser,

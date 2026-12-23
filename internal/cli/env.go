@@ -12,6 +12,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/devconfig"
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/queue"
+	"github.com/stubbedev/laraveld/internal/workspace"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -228,4 +229,9 @@ func environLookup(environ []string) func(string) (string, bool) {
 
 		return value, set
 	}
+}
+
+// workspaceProcess is what the tools that work on apps read of the process.
+func (e *Env) workspaceProcess() workspace.Process {
+	return workspace.Process{LookupEnv: e.processEnv(), WorkingDir: os.Getwd, Clock: e.process.clock}
 }

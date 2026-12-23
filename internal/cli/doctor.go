@@ -10,8 +10,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/stubbedev/laraveld/internal/app"
 	"github.com/stubbedev/laraveld/internal/devconfig"
+	"github.com/stubbedev/laraveld/internal/tools/doctor"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -56,7 +56,11 @@ func runDoctor(ctx context.Context, env *Env, audit bool) error {
 		return fmt.Errorf("resolve the Laravel app: %w", err)
 	}
 
-	report, err := env.process.doctor(ctx, app.DoctorRequest{Root: root, EnvName: env.EnvName(), Audit: audit})
+	report, err := env.process.doctor(
+		ctx,
+		env.workspaceProcess(),
+		doctor.Request{Root: root, EnvName: env.EnvName(), Audit: audit},
+	)
 	if err != nil {
 		return fmt.Errorf("check %s: %w", root, err)
 	}
@@ -73,7 +77,7 @@ func runDoctor(ctx context.Context, env *Env, audit bool) error {
 	var failed []string
 
 	for _, check := range report.Checks {
-		if check.Status == app.DoctorError {
+		if check.Status == doctor.Fail {
 			failed = append(failed, check.Name)
 		}
 	}
@@ -85,7 +89,7 @@ func runDoctor(ctx context.Context, env *Env, audit bool) error {
 	return nil
 }
 
-func writeChecks(dst io.Writer, checks []app.DoctorCheck, look style) {
+func writeChecks(dst io.Writer, checks []doctor.Check, look style) {
 	statusWidth, nameWidth := 0, 0
 	for _, check := range checks {
 		statusWidth = max(statusWidth, textWidth(string(check.Status)))
@@ -106,15 +110,15 @@ func writeChecks(dst io.Writer, checks []app.DoctorCheck, look style) {
 	writeTable(dst, look.paint, rows)
 }
 
-func checkColour(status app.DoctorStatus) string {
+func checkColour(status doctor.Status) string {
 	switch status {
-	case app.DoctorOK:
+	case doctor.Pass:
 		return sgrGood
-	case app.DoctorWarn:
+	case doctor.Warn:
 		return sgrPending
-	case app.DoctorError:
+	case doctor.Fail:
 		return sgrBad
-	case app.DoctorSkip:
+	case doctor.Skip:
 		return sgrFaint
 	}
 
