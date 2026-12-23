@@ -117,7 +117,7 @@ func depthQuery(table string, queues []string, cut cutoffs, now time.Time) orm.R
 				orm.Val[Job](string(state)).As("state"),
 				orm.Count[Job]().As("jobs"),
 			).
-			WhereCond(orm.And(jobs.Queue.Eq(queue), counted))
+			WhereCond(jobs.Queue.Eq(queue), counted)
 	}
 
 	states := func(queue string) []orm.RowQuery {
