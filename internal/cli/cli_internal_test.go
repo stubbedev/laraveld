@@ -100,6 +100,7 @@ func testHost(
 			return out
 		},
 		serveMCP: serveMCP,
+		doctor:   app.CheckApp,
 		groups:   newGroupSet(),
 		clock:    clock.System{},
 		openURL: func(_ context.Context, address string) error {

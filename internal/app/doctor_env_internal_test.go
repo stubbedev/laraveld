@@ -18,7 +18,7 @@ const (
 	appDebugOff    = appDebugKey + "=false"
 )
 
-func environmentCheck(t *testing.T, project *laravel.Project) doctorCheck {
+func environmentCheck(t *testing.T, project *laravel.Project) DoctorCheck {
 	t.Helper()
 
 	for _, check := range doctorEnvChecks(t.Context(), project) {
@@ -29,7 +29,7 @@ func environmentCheck(t *testing.T, project *laravel.Project) doctorCheck {
 
 	t.Fatalf("no %s check", doctorCheckEnvironment)
 
-	return doctorCheck{Name: "", Status: "", Detail: ""}
+	return DoctorCheck{Name: "", Status: "", Detail: ""}
 }
 
 func TestDoctorEnvironmentKeepsAnEmptyAppEnv(t *testing.T) {
@@ -37,7 +37,7 @@ func TestDoctorEnvironmentKeepsAnEmptyAppEnv(t *testing.T) {
 
 	project := laraveltest.Project(t, laraveltest.Files{laravel.DotEnv: "APP_KEY=base64:k\nAPP_ENV=\n"})
 
-	if got := environmentCheck(t, project); got.Status != statusOK || got.Detail != "APP_ENV= "+appDebugOff {
+	if got := environmentCheck(t, project); got.Status != DoctorOK || got.Detail != "APP_ENV= "+appDebugOff {
 		t.Errorf("%s = %+v, want the empty APP_ENV kept and the unset app.debug as false", doctorCheckEnvironment, got)
 	}
 }
@@ -56,7 +56,7 @@ func TestDoctorEnvironmentReportsAppDebugAsTheAppReadsIt(t *testing.T) {
 			"config/app.php": appDebugConfig,
 		})
 
-		if got := environmentCheck(t, project); got.Status != statusOK || got.Detail != "APP_ENV=local "+want {
+		if got := environmentCheck(t, project); got.Status != DoctorOK || got.Detail != "APP_ENV=local "+want {
 			t.Errorf("%s with %q = %+v, want %q", doctorCheckEnvironment, env, got, "APP_ENV=local "+want)
 		}
 	}
@@ -71,16 +71,16 @@ func TestDoctorReportsAnEnvFilePhpdotenvRejects(t *testing.T) {
 	checks := doctorChecks(t, root, writeRecordingPHP(t, record), map[string]any{doctorArgAudit: false})
 
 	want := filepath.Join(root, laravel.DotEnv) + ": invalid env file: line 2: unexpected whitespace"
-	if got := checks[doctorCheckEnvFile]; got.Status != statusError || !strings.Contains(got.Detail, want) {
+	if got := checks[doctorCheckEnvFile]; got.Status != DoctorError || !strings.Contains(got.Detail, want) {
 		t.Errorf("%s: %+v, want an error with %q", doctorCheckEnvFile, got, want)
 	}
 
-	if got := checks[doctorCheckConfigFile]; got.Status != statusOK {
+	if got := checks[doctorCheckConfigFile]; got.Status != DoctorOK {
 		t.Errorf("%s: %+v, want ok", doctorCheckConfigFile, got)
 	}
 
 	for _, name := range []string{keyDatabase, doctorCheckMigrations, doctorCheckWorkers} {
-		if got := checks[name]; got.Status != statusSkip || !strings.Contains(got.Detail, doctorCheckEnvFile) {
+		if got := checks[name]; got.Status != DoctorSkip || !strings.Contains(got.Detail, doctorCheckEnvFile) {
 			t.Errorf("%s: %+v, want skipped pointing at %s", name, got, doctorCheckEnvFile)
 		}
 	}
@@ -101,7 +101,7 @@ func TestDoctorReportsAnEnvExamplePhpdotenvRejects(t *testing.T) {
 
 	for _, check := range doctorEnvChecks(t.Context(), project) {
 		if check.Name == doctorCheckEnvKeys {
-			if check.Status != statusError || !strings.Contains(check.Detail, laravel.EnvExample+": invalid env file") {
+			if check.Status != DoctorError || !strings.Contains(check.Detail, laravel.EnvExample+": invalid env file") {
 				t.Errorf("%s = %+v, want the invalid %s", doctorCheckEnvKeys, check, laravel.EnvExample)
 			}
 
@@ -126,7 +126,7 @@ func TestDoctorComparesTheSelectedEnvFileWithTheExample(t *testing.T) {
 	for _, check := range doctorEnvChecks(t.Context(), project) {
 		if check.Name == doctorCheckEnvKeys {
 			want := "missing from " + staging + ": APP_NAME"
-			if check.Status != statusWarn || !strings.Contains(check.Detail, want) {
+			if check.Status != DoctorWarn || !strings.Contains(check.Detail, want) {
 				t.Errorf("%s = %+v, want a warning with %q", doctorCheckEnvKeys, check, want)
 			}
 

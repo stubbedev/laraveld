@@ -26,12 +26,12 @@ func TestConfigFileCheck(t *testing.T) {
 	cases := []struct {
 		name    string
 		content string
-		status  string
+		status  DoctorStatus
 		detail  string
 	}{
-		{name: "no file", content: "", status: statusOK, detail: "no " + devconfig.FileName},
-		{name: "valid", content: validConfig, status: statusOK, detail: devconfig.FileName},
-		{name: "invalid", content: invalidConfig, status: statusError, detail: "/serve/wrokers"},
+		{name: "no file", content: "", status: DoctorOK, detail: "no " + devconfig.FileName},
+		{name: "valid", content: validConfig, status: DoctorOK, detail: devconfig.FileName},
+		{name: "invalid", content: invalidConfig, status: DoctorError, detail: "/serve/wrokers"},
 	}
 
 	for _, testCase := range cases {
@@ -54,7 +54,7 @@ func TestConfigFileCheck(t *testing.T) {
 	}
 }
 
-func doctorChecks(t *testing.T, root, php string, args map[string]any) map[string]doctorCheck {
+func doctorChecks(t *testing.T, root, php string, args map[string]any) map[string]DoctorCheck {
 	t.Helper()
 
 	ctx, req := toolCallIn(t, root, map[string]string{devconfig.PHPEnv: php})
@@ -65,7 +65,7 @@ func doctorChecks(t *testing.T, root, php string, args map[string]any) map[strin
 	}
 
 	var report struct {
-		Checks []doctorCheck `json:"checks"`
+		Checks []DoctorCheck `json:"checks"`
 	}
 
 	err = json.Unmarshal([]byte(result.Content[0].Text), &report)
@@ -73,7 +73,7 @@ func doctorChecks(t *testing.T, root, php string, args map[string]any) map[strin
 		t.Fatalf("decode %+v: %v", result, err)
 	}
 
-	checks := map[string]doctorCheck{}
+	checks := map[string]DoctorCheck{}
 	for _, check := range report.Checks {
 		checks[check.Name] = check
 	}
@@ -91,19 +91,19 @@ func TestDoctorValidatesTheOverlayOfItsEnv(t *testing.T) {
 	})
 
 	live := doctorChecks(t, root, writeFakePHP(t, "php"), map[string]any{doctorArgAudit: false})
-	if got := live[doctorCheckConfigFile]; got.Status != statusOK {
+	if got := live[doctorCheckConfigFile]; got.Status != DoctorOK {
 		t.Errorf("without env: %+v, want ok", got)
 	}
 
 	withEnv := doctorChecks(t, root, writeFakePHP(t, "php"), map[string]any{doctorArgAudit: false, "env": "testing"})
 
 	got := withEnv[doctorCheckConfigFile]
-	if want := filepath.Join(root, overlay) + ":2:3: /serve/wrokers"; got.Status != statusError ||
+	if want := filepath.Join(root, overlay) + ":2:3: /serve/wrokers"; got.Status != DoctorError ||
 		!strings.Contains(got.Detail, want) {
 		t.Errorf("env testing: %+v, want an error with %q", got, want)
 	}
 
-	if migrations := withEnv[doctorCheckMigrations]; migrations.Status != statusSkip ||
+	if migrations := withEnv[doctorCheckMigrations]; migrations.Status != DoctorSkip ||
 		!strings.Contains(migrations.Detail, devconfig.FileName) {
 		t.Errorf("migrations: %+v, want skipped for the invalid %s", migrations, devconfig.FileName)
 	}
@@ -164,7 +164,7 @@ func TestDoctorRunsNoPHPUnderAnInvalidConfig(t *testing.T) {
 			}
 
 			for _, name := range []string{keyDatabase, doctorCheckMigrations, doctorCheckWorkers} {
-				if got := checks[name]; got.Status != statusSkip ||
+				if got := checks[name]; got.Status != DoctorSkip ||
 					!strings.Contains(got.Detail, doctorCheckConfigFile) {
 					t.Errorf("%s: %+v, want skipped pointing at %s", name, got, doctorCheckConfigFile)
 				}

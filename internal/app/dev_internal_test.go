@@ -181,17 +181,17 @@ func TestQueueWorkersCheck(t *testing.T) {
 		name   string
 		status rundir.Status
 		read   backlogReader
-		want   string
+		want   DoctorStatus
 	}{
-		{name: "a group runs", status: running, read: unread, want: statusOK},
-		{name: "jobs wait for no worker", status: stopped, read: backlog(3, nil), want: statusWarn},
-		{name: "nothing waits", status: stopped, read: backlog(0, nil), want: statusOK},
-		{name: "the driver needs no worker", status: stopped, read: idle, want: statusOK},
+		{name: "a group runs", status: running, read: unread, want: DoctorOK},
+		{name: "jobs wait for no worker", status: stopped, read: backlog(3, nil), want: DoctorWarn},
+		{name: "nothing waits", status: stopped, read: backlog(0, nil), want: DoctorOK},
+		{name: "the driver needs no worker", status: stopped, read: idle, want: DoctorOK},
 		{
 			name:   "the queue is unreadable",
 			status: stopped,
 			read:   backlog(0, errDevTestProbe),
-			want:   statusSkip,
+			want:   DoctorSkip,
 		},
 	}
 

@@ -209,6 +209,21 @@ laraveld restart serve
 laraveld -C ../shop stop
 ```
 
+## doctor
+
+Checks the app for what commonly breaks it and changes nothing: a missing env
+file, keys of `.env.example` it lacks, an empty `APP_KEY`, an invalid
+`laraveld.yaml`, stale config, event and route caches, the database connection,
+pending migrations, vulnerable Composer packages, and queued jobs no worker runs
+for. Each check is `ok`, `warn`, `error`, or `skip` when it could not run. It
+exits 1 when one is `error`. The `doctor` MCP tool runs the same checks.
+
+```sh
+laraveld doctor
+laraveld doctor --no-audit           # skip composer audit, which needs the network
+laraveld doctor --env testing --json
+```
+
 ## config
 
 Prints the configuration every command runs with as JSON: `laraveld.yaml` and

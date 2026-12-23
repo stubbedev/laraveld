@@ -72,15 +72,15 @@ func terminalWidth(stream any) int {
 }
 
 // wrap breaks each line of text between words so that none is wider than
-// width, unless one word is, and indents every line after the first.
+// width, unless one word is or width is not positive, and indents every line
+// after the first.
 func wrap(text string, width int, indent string) string {
-	if width <= 0 {
-		return text
-	}
-
 	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		lines[i] = wrapLine(line, width, indent)
+
+	if width > 0 {
+		for i, line := range lines {
+			lines[i] = wrapLine(line, width, indent)
+		}
 	}
 
 	return strings.Join(lines, "\n"+indent)

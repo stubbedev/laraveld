@@ -41,10 +41,53 @@ const (
 	doctorSlowChecksNumber = 4
 )
 
-type doctorCheck struct {
-	Name   string `json:"check"`
-	Status string `json:"status"` // ok | warn | error | skip
-	Detail string `json:"detail,omitempty"`
+// DoctorStatus is the outcome of one doctor check.
+type DoctorStatus string
+
+// The outcomes of a doctor check.
+const (
+	DoctorOK    DoctorStatus = "ok"
+	DoctorWarn  DoctorStatus = "warn"
+	DoctorError DoctorStatus = "error"
+	// DoctorSkip is a check that could not run.
+	DoctorSkip DoctorStatus = "skip"
+)
+
+// DoctorCheck is what one check found.
+type DoctorCheck struct {
+	Name   string       `json:"check"`
+	Status DoctorStatus `json:"status"`
+	Detail string       `json:"detail,omitempty"`
+}
+
+// DoctorReport is every check of the app at Root.
+type DoctorReport struct {
+	Root   string        `json:"root"`
+	Checks []DoctorCheck `json:"checks"`
+}
+
+// DoctorRequest is the app doctor checks: the one at Root under the
+// environment EnvName, as laravel.Options.EnvName selects it. Audit includes
+// composer audit, which needs the network.
+type DoctorRequest struct {
+	Root    string
+	EnvName string
+	Audit   bool
+}
+
+// CheckApp checks an app outside an MCP call, as the doctor tool does.
+func CheckApp(ctx context.Context, request DoctorRequest) (DoctorReport, error) {
+	cfg, err := loadConfig()
+	if err != nil {
+		return DoctorReport{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, toolCallTimeout)
+	defer cancel()
+
+	env := newToolEnv(cfg)
+
+	return env.checkApp(ctxWithToolEnv(ctx, env), request)
 }
 
 func doctor(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) (toolResult, error) {
@@ -58,9 +101,18 @@ func doctor(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) 
 		return toolResult{}, err
 	}
 
-	envName := argString(args, "env")
+	report, err := env.checkApp(ctx, DoctorRequest{
+		Root: root, EnvName: argString(args, "env"), Audit: !has(args, doctorArgAudit) || argBool(args, doctorArgAudit),
+	})
+	if err != nil {
+		return toolResult{}, err
+	}
 
-	cfg, files, cfgErr := env.configs.Load(root, envName)
+	return jsonResult(ctx, report), nil
+}
+
+func (env toolEnv) checkApp(ctx context.Context, request DoctorRequest) (DoctorReport, error) {
+	cfg, files, cfgErr := env.configs.Load(request.Root, request.EnvName)
 	if cfgErr != nil {
 		cfg = devconfig.Defaults()
 	}
@@ -70,24 +122,21 @@ func doctor(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) 
 		probesOf = func(proj *laravel.Project) doctorProbes { return newDoctorProbes(proj, cfg.Queue) }
 	}
 
-	app, err := doctorAppOf(ctx, env, root, envName, cfg.PHP, probesOf)
+	app, err := doctorAppOf(ctx, env, request.Root, request.EnvName, cfg.PHP, probesOf)
 	if err != nil {
-		return toolResult{}, err
+		return DoctorReport{}, err
 	}
 
-	checks := slices.Concat(app.env, []doctorCheck{configFileCheck(files, cfgErr)}, doctorCacheChecks(root))
-	checks = append(checks, doctorSlowChecks(ctx, root, app.probes, args)...)
+	checks := slices.Concat(app.env, []DoctorCheck{configFileCheck(files, cfgErr)}, doctorCacheChecks(request.Root))
+	checks = append(checks, doctorSlowChecks(ctx, request, app.probes)...)
 
-	return jsonResult(ctx, struct {
-		Root   string        `json:"root"`
-		Checks []doctorCheck `json:"checks"`
-	}{root, checks}), nil
+	return DoctorReport{Root: request.Root, Checks: checks}, nil
 }
 
 // doctorApp is what doctor checks of the app under its environment: the
 // checks of its env files and the probes that need it.
 type doctorApp struct {
-	env    []doctorCheck
+	env    []DoctorCheck
 	probes doctorProbes
 }
 
@@ -104,7 +153,7 @@ func doctorAppOf(
 	proj, err := env.project(root, envName, php)
 	if errors.Is(err, laravel.ErrInvalidEnvFile) {
 		return doctorApp{
-			env:    []doctorCheck{{doctorCheckEnvFile, statusError, err.Error()}},
+			env:    []DoctorCheck{{doctorCheckEnvFile, DoctorError, err.Error()}},
 			probes: doctorProbesSkipped(errDoctorNoEnv),
 		}, nil
 	}
@@ -124,15 +173,15 @@ var (
 )
 
 type doctorProbes struct {
-	database   func(context.Context) doctorCheck
-	migrations func(context.Context) doctorCheck
-	workers    func(context.Context) doctorCheck
+	database   func(context.Context) DoctorCheck
+	migrations func(context.Context) DoctorCheck
+	workers    func(context.Context) DoctorCheck
 }
 
 func newDoctorProbes(proj *laravel.Project, configured devconfig.Queue) doctorProbes {
 	return doctorProbes{
-		database:   func(ctx context.Context) doctorCheck { return databaseCheck(ctx, proj) },
-		migrations: func(ctx context.Context) doctorCheck { return migrationsCheck(ctx, proj) },
+		database:   func(ctx context.Context) DoctorCheck { return databaseCheck(ctx, proj) },
+		migrations: func(ctx context.Context) DoctorCheck { return migrationsCheck(ctx, proj) },
 		workers:    doctorWorkersProbe(proj, backlogOf(proj, configured)),
 	}
 }
@@ -159,8 +208,8 @@ func doctorProbesWithoutPHP(proj *laravel.Project) doctorProbes {
 
 // doctorProbesSkipped skips every probe for reason.
 func doctorProbesSkipped(reason error) doctorProbes {
-	skip := func(name string) func(context.Context) doctorCheck {
-		return func(context.Context) doctorCheck { return doctorCheck{name, statusSkip, reason.Error()} }
+	skip := func(name string) func(context.Context) DoctorCheck {
+		return func(context.Context) DoctorCheck { return DoctorCheck{name, DoctorSkip, reason.Error()} }
 	}
 
 	return doctorProbes{
@@ -172,24 +221,24 @@ func doctorProbesSkipped(reason error) doctorProbes {
 
 // doctorEnvChecks covers the env file Laravel loads, its keys vs
 // .env.example, APP_KEY and the environment summary.
-func doctorEnvChecks(ctx context.Context, proj *laravel.Project) []doctorCheck {
-	var checks []doctorCheck
+func doctorEnvChecks(ctx context.Context, proj *laravel.Project) []DoctorCheck {
+	var checks []DoctorCheck
 
 	_, err := os.Stat(proj.Path(proj.EnvFileName()))
 	if err != nil {
-		checks = append(checks, doctorCheck{
-			doctorCheckEnvFile, statusError,
+		checks = append(checks, DoctorCheck{
+			doctorCheckEnvFile, DoctorError,
 			proj.EnvFileName() + " missing — copy " + laravel.EnvExample + ", then `php artisan key:generate`",
 		})
 	} else {
-		checks = append(checks, doctorCheck{doctorCheckEnvFile, statusOK, ""})
+		checks = append(checks, DoctorCheck{doctorCheckEnvFile, DoctorOK, ""})
 		checks = append(checks, envKeysCheck(proj)...)
 	}
 
 	if proj.Env("APP_KEY", "") == "" {
-		checks = append(checks, doctorCheck{"app_key", statusError, "APP_KEY empty — run `php artisan key:generate`"})
+		checks = append(checks, DoctorCheck{"app_key", DoctorError, "APP_KEY empty — run `php artisan key:generate`"})
 	} else {
-		checks = append(checks, doctorCheck{"app_key", statusOK, ""})
+		checks = append(checks, DoctorCheck{"app_key", DoctorOK, ""})
 	}
 
 	return append(checks, doctorEnvironmentCheck(ctx, proj))
@@ -199,29 +248,29 @@ func doctorEnvChecks(ctx context.Context, proj *laravel.Project) []doctorCheck {
 // config('app.debug') as true or false, false when it is unset, as appDebug
 // reads it: a warning when it could only be read statically, an error when
 // it could not be read.
-func doctorEnvironmentCheck(ctx context.Context, proj *laravel.Project) doctorCheck {
+func doctorEnvironmentCheck(ctx context.Context, proj *laravel.Project) DoctorCheck {
 	summary := "APP_ENV=" + proj.EnvOr("APP_ENV", "?") + " " + appDebugKey
 
 	debug, note, err := appDebug(ctx, proj)
 	if err != nil {
-		return doctorCheck{doctorCheckEnvironment, statusError, summary + ": " + err.Error()}
+		return DoctorCheck{doctorCheckEnvironment, DoctorError, summary + ": " + err.Error()}
 	}
 
 	summary += "=" + strconv.FormatBool(debug)
 	if note != "" {
-		return doctorCheck{doctorCheckEnvironment, statusWarn, summary + ". " + note}
+		return DoctorCheck{doctorCheckEnvironment, DoctorWarn, summary + ". " + note}
 	}
 
-	return doctorCheck{doctorCheckEnvironment, statusOK, summary}
+	return DoctorCheck{doctorCheckEnvironment, DoctorOK, summary}
 }
 
 // envKeysCheck flags keys present in .env.example but absent from the env
 // file Laravel loads — the classic "pulled a branch that added a config var"
 // trap. No check when there is no .env.example to compare against.
-func envKeysCheck(proj *laravel.Project) []doctorCheck {
+func envKeysCheck(proj *laravel.Project) []DoctorCheck {
 	example, err := proj.EnvFile(laravel.EnvExample)
 	if err != nil {
-		return []doctorCheck{{doctorCheckEnvKeys, statusError, err.Error()}}
+		return []DoctorCheck{{doctorCheckEnvKeys, DoctorError, err.Error()}}
 	}
 
 	if len(example) == 0 {
@@ -230,7 +279,7 @@ func envKeysCheck(proj *laravel.Project) []doctorCheck {
 
 	env, err := proj.EnvFile(proj.EnvFileName())
 	if err != nil {
-		return []doctorCheck{{doctorCheckEnvKeys, statusError, err.Error()}}
+		return []DoctorCheck{{doctorCheckEnvKeys, DoctorError, err.Error()}}
 	}
 
 	var missing []string
@@ -242,14 +291,14 @@ func envKeysCheck(proj *laravel.Project) []doctorCheck {
 	}
 
 	if len(missing) == 0 {
-		return []doctorCheck{{doctorCheckEnvKeys, statusOK, ""}}
+		return []DoctorCheck{{doctorCheckEnvKeys, DoctorOK, ""}}
 	}
 
 	slices.Sort(missing)
 
-	return []doctorCheck{
+	return []DoctorCheck{
 		{
-			doctorCheckEnvKeys, statusWarn,
+			doctorCheckEnvKeys, DoctorWarn,
 			"in " + laravel.EnvExample + " but missing from " + proj.EnvFileName() + ": " + strings.Join(missing, ", "),
 		},
 	}
@@ -257,35 +306,35 @@ func envKeysCheck(proj *laravel.Project) []doctorCheck {
 
 // configFileCheck validates laraveld.yaml and its overlays for the doctor
 // call's environment, as every laraveld command reads them.
-func configFileCheck(files []string, err error) doctorCheck {
+func configFileCheck(files []string, err error) DoctorCheck {
 	if err != nil {
-		return doctorCheck{doctorCheckConfigFile, statusError, err.Error()}
+		return DoctorCheck{doctorCheckConfigFile, DoctorError, err.Error()}
 	}
 
 	if len(files) == 0 {
-		return doctorCheck{
+		return DoctorCheck{
 			doctorCheckConfigFile,
-			statusOK,
+			DoctorOK,
 			"no " + devconfig.FileName + "; detection and defaults apply",
 		}
 	}
 
-	return doctorCheck{doctorCheckConfigFile, statusOK, "valid: " + strings.Join(files, ", ")}
+	return DoctorCheck{doctorCheckConfigFile, DoctorOK, "valid: " + strings.Join(files, ", ")}
 }
 
 // doctorCacheChecks flags stale caches: a present cache file silently
 // overrides later source/.env edits in dev — the classic "my change does
 // nothing" trap.
-func doctorCacheChecks(root string) []doctorCheck {
+func doctorCacheChecks(root string) []DoctorCheck {
 	cacheDir := filepath.Join(root, "bootstrap", "cache")
-	checks := []doctorCheck{
+	checks := []DoctorCheck{
 		cacheCheck("config", filepath.Join(cacheDir, "config.php"), "config:clear"),
 		cacheCheck("event", filepath.Join(cacheDir, "events.php"), "event:clear"),
 	}
 
 	routes, _ := filepath.Glob(filepath.Join(cacheDir, "routes*.php"))
 	if len(routes) == 0 {
-		return append(checks, doctorCheck{"route_cache", statusOK, ""})
+		return append(checks, DoctorCheck{"route_cache", DoctorOK, ""})
 	}
 
 	return append(checks, cacheCheck("route", routes[0], "route:clear"))
@@ -295,27 +344,24 @@ func doctorCacheChecks(root string) []doctorCheck {
 // concurrently; each writes only its own slot, keeping the report order.
 func doctorSlowChecks(
 	ctx context.Context,
-	root string,
+	request DoctorRequest,
 	probes doctorProbes,
-	args map[string]any,
-) []doctorCheck {
-	runAudit := !has(args, doctorArgAudit) || argBool(args, doctorArgAudit)
-
+) []DoctorCheck {
 	var (
-		slow  [doctorSlowChecksNumber]doctorCheck
+		slow  [doctorSlowChecksNumber]DoctorCheck
 		group sync.WaitGroup
 	)
 
 	group.Go(func() { slow[0] = probes.database(ctx) })
 	group.Go(func() { slow[1] = probes.migrations(ctx) })
 	group.Go(func() {
-		if !runAudit {
-			slow[2] = doctorCheck{doctorCheckAudit, statusSkip, "disabled (audit=false)"}
+		if !request.Audit {
+			slow[2] = DoctorCheck{doctorCheckAudit, DoctorSkip, "not asked for"}
 
 			return
 		}
 
-		slow[2] = auditCheck(ctx, root)
+		slow[2] = auditCheck(ctx, request.Root)
 	})
 	group.Go(func() { slow[3] = probes.workers(ctx) })
 	group.Wait()
@@ -323,55 +369,55 @@ func doctorSlowChecks(
 	return slow[:]
 }
 
-func doctorWorkersProbe(proj *laravel.Project, backlog backlogReader) func(context.Context) doctorCheck {
-	return func(ctx context.Context) doctorCheck { return doctorWorkersCheck(ctx, proj, backlog) }
+func doctorWorkersProbe(proj *laravel.Project, backlog backlogReader) func(context.Context) DoctorCheck {
+	return func(ctx context.Context) DoctorCheck { return doctorWorkersCheck(ctx, proj, backlog) }
 }
 
-func doctorWorkersCheck(ctx context.Context, proj *laravel.Project, backlog backlogReader) doctorCheck {
+func doctorWorkersCheck(ctx context.Context, proj *laravel.Project, backlog backlogReader) DoctorCheck {
 	dir, err := runtimeDirOf(ctx, proj)
 	if err != nil {
-		return doctorCheck{doctorCheckWorkers, statusError, err.Error()}
+		return DoctorCheck{doctorCheckWorkers, DoctorError, err.Error()}
 	}
 
 	status, err := rundir.ReadStatus(dir, proj.Root())
 	if err != nil {
-		return doctorCheck{doctorCheckWorkers, statusError, err.Error()}
+		return DoctorCheck{doctorCheckWorkers, DoctorError, err.Error()}
 	}
 
 	return queueWorkersCheck(ctx, status, backlog)
 }
 
-func databaseCheck(ctx context.Context, proj *laravel.Project) doctorCheck {
+func databaseCheck(ctx context.Context, proj *laravel.Project) DoctorCheck {
 	dbConn, err := dbconn.OpenPinged(ctx, proj, "")
 	if err != nil {
-		return doctorCheck{keyDatabase, statusError, err.Error()}
+		return DoctorCheck{keyDatabase, DoctorError, err.Error()}
 	}
 
 	_ = dbConn.Close()
 
-	return doctorCheck{keyDatabase, statusOK, ""}
+	return DoctorCheck{keyDatabase, DoctorOK, ""}
 }
 
 // migrationsCheck flags pending migrations: the actual DB schema lags what the
 // migrations define — the classic "table/column doesn't exist" after pulling a
 // branch.
-func migrationsCheck(ctx context.Context, proj *laravel.Project) doctorCheck {
+func migrationsCheck(ctx context.Context, proj *laravel.Project) DoctorCheck {
 	out, err := proj.Artisan(ctx, "migrate:status")
 	if err != nil {
-		return doctorCheck{
-			doctorCheckMigrations, statusSkip, "could not run migrate:status (needs php + a reachable DB)",
+		return DoctorCheck{
+			doctorCheckMigrations, DoctorSkip, "could not run migrate:status (needs php + a reachable DB)",
 		}
 	}
 
 	if pending := countPendingMigrations(out); pending > 0 {
-		return doctorCheck{
+		return DoctorCheck{
 			doctorCheckMigrations,
-			statusWarn,
+			DoctorWarn,
 			fmt.Sprintf("%d pending migration(s) — run `php artisan migrate`", pending),
 		}
 	}
 
-	return doctorCheck{doctorCheckMigrations, statusOK, ""}
+	return DoctorCheck{doctorCheckMigrations, DoctorOK, ""}
 }
 
 // countPendingMigrations counts not-yet-run migrations in `migrate:status`
@@ -390,15 +436,15 @@ func countPendingMigrations(out string) int {
 	return pending
 }
 
-func cacheCheck(label, path, clearCmd string) doctorCheck {
+func cacheCheck(label, path, clearCmd string) DoctorCheck {
 	name := label + "_cache"
 
 	info, err := os.Stat(path)
 	if err != nil {
-		return doctorCheck{name, statusOK, ""}
+		return DoctorCheck{name, DoctorOK, ""}
 	}
 
-	return doctorCheck{name, statusWarn, label + " is cached (" + filepath.Base(path) + ", " +
+	return DoctorCheck{name, DoctorWarn, label + " is cached (" + filepath.Base(path) + ", " +
 		info.ModTime().
 			Format(doctorCacheTimeLayout) +
 		") — source/.env edits ignored until `php artisan " + clearCmd + "`"}
@@ -407,15 +453,15 @@ func cacheCheck(label, path, clearCmd string) doctorCheck {
 // auditCheck runs `composer audit` against composer.lock and summarizes any
 // advisories. composer exits non-zero when advisories exist, but still prints
 // the JSON on stdout, so the exit code is ignored.
-func auditCheck(ctx context.Context, root string) doctorCheck {
+func auditCheck(ctx context.Context, root string) DoctorCheck {
 	_, err := exec.LookPath("composer")
 	if err != nil {
-		return doctorCheck{doctorCheckAudit, statusSkip, "composer not on PATH"}
+		return DoctorCheck{doctorCheckAudit, DoctorSkip, "composer not on PATH"}
 	}
 
 	_, err = os.Stat(filepath.Join(root, laravel.ComposerLockFile))
 	if err != nil {
-		return doctorCheck{doctorCheckAudit, statusSkip, "no composer.lock"}
+		return DoctorCheck{doctorCheckAudit, DoctorSkip, "no composer.lock"}
 	}
 
 	cmd := exec.CommandContext(ctx, "composer", "audit", "--locked", "--format=json", "--no-interaction")
@@ -424,15 +470,15 @@ func auditCheck(ctx context.Context, root string) doctorCheck {
 
 	names, ok := parseAuditAdvisories(out)
 	if !ok {
-		return doctorCheck{doctorCheckAudit, statusSkip, "could not parse composer audit output"}
+		return DoctorCheck{doctorCheckAudit, DoctorSkip, "could not parse composer audit output"}
 	}
 
 	if len(names) == 0 {
-		return doctorCheck{doctorCheckAudit, statusOK, "no known vulnerabilities"}
+		return DoctorCheck{doctorCheckAudit, DoctorOK, "no known vulnerabilities"}
 	}
 
-	return doctorCheck{
-		doctorCheckAudit, statusWarn,
+	return DoctorCheck{
+		doctorCheckAudit, DoctorWarn,
 		strconv.Itoa(len(names)) + " vulnerable package(s): " + strings.Join(names, ", "),
 	}
 }

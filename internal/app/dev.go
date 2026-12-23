@@ -172,7 +172,7 @@ func devLog(dir string, args map[string]any) (toolResult, error) {
 	return textResult(strings.Join(out, "\n")), nil
 }
 
-func queueWorkersCheck(ctx context.Context, status rundir.Status, backlog backlogReader) doctorCheck {
+func queueWorkersCheck(ctx context.Context, status rundir.Status, backlog backlogReader) DoctorCheck {
 	var groups []string
 
 	for _, part := range status.Parts() {
@@ -182,23 +182,23 @@ func queueWorkersCheck(ctx context.Context, status rundir.Status, backlog backlo
 	}
 
 	if len(groups) > 0 {
-		return doctorCheck{doctorCheckWorkers, statusOK, "running: " + strings.Join(groups, ", ")}
+		return DoctorCheck{doctorCheckWorkers, DoctorOK, "running: " + strings.Join(groups, ", ")}
 	}
 
 	read, err := backlog(ctx)
 	if err != nil {
-		return doctorCheck{doctorCheckWorkers, statusSkip, err.Error()}
+		return DoctorCheck{doctorCheckWorkers, DoctorSkip, err.Error()}
 	}
 
 	if read.idle != "" {
-		return doctorCheck{doctorCheckWorkers, statusOK, "no worker needed: " + read.idle}
+		return DoctorCheck{doctorCheckWorkers, DoctorOK, "no worker needed: " + read.idle}
 	}
 
 	if read.pending == 0 {
-		return doctorCheck{doctorCheckWorkers, statusOK, "no jobs pending on " + read.connection}
+		return DoctorCheck{doctorCheckWorkers, DoctorOK, "no jobs pending on " + read.connection}
 	}
 
-	return doctorCheck{doctorCheckWorkers, statusWarn, fmt.Sprintf(
+	return DoctorCheck{doctorCheckWorkers, DoctorWarn, fmt.Sprintf(
 		"%d job(s) pending on %s and no worker group runs — run `%s queue` or `%s`",
 		read.pending, read.connection, version.Name, devStartCommand)}
 }

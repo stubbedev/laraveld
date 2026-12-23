@@ -54,7 +54,7 @@ func newRootCmd(env *Env) *cobra.Command {
 		newUpCmd(env), newServeCmd(env), newQueueCmd(env), newWSCmd(env), newRunCmd(env))
 	addGrouped(root, controlCommands,
 		newStatusCmd(env), newLogsCmd(env), newRestartCmd(env), newStopCmd(env))
-	addGrouped(root, setupCommands, newConfigCmd(env), newMCPCmd(env))
+	addGrouped(root, setupCommands, newConfigCmd(env), newDoctorCmd(env), newMCPCmd(env))
 	root.AddCommand(newVersionCmd(env), newReapCmd(env), newWatcherCmd(), newFrankenPHPShimCmd(env))
 	root.SetHelpCommand(newHelpCmd(env))
 

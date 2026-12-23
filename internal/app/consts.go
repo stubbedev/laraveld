@@ -44,14 +44,6 @@ const (
 // MCP content block type for plain text.
 const contentText = "text"
 
-// doctor check outcomes.
-const (
-	statusOK    = "ok"
-	statusWarn  = "warn"
-	statusError = "error"
-	statusSkip  = "skip"
-)
-
 // Profiling and log sources.
 const (
 	sourceClockwork = "clockwork"

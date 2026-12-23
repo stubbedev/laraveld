@@ -36,6 +36,7 @@ type host struct {
 	getenv         func(key string) string
 	environ        func() []string
 	serveMCP       func(ctx context.Context, transport app.Transport) error
+	doctor         func(ctx context.Context, request app.DoctorRequest) (app.DoctorReport, error)
 	groups         *groupSet
 	clock          clock.Clock
 	openURL        opener
@@ -69,6 +70,7 @@ func Main(args []string, stdin io.ReadCloser, stdout, stderr io.Writer) int {
 		getenv:         os.Getenv,
 		environ:        os.Environ,
 		serveMCP:       app.RunMCP,
+		doctor:         app.CheckApp,
 		groups:         groups,
 		clock:          clock.System{},
 		openURL:        openInBrowser,

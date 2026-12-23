@@ -32,6 +32,8 @@ laraveld status                      # parts, ports, restarts
 laraveld logs serve -f
 laraveld restart queue:default
 laraveld stop
+
+laraveld doctor                      # .env, caches, database, migrations, queue
 ```
 
 Each part on its own:
@@ -54,6 +56,7 @@ Scripting:
 laraveld up & laraveld status --wait && npx playwright test
 laraveld status --json | jq -r '.commands[].parts[] | select(.name == "serve") | .url'
 laraveld config --check              # validate laraveld.yaml in CI
+laraveld doctor --json               # exits 1 when a check fails
 ```
 
 Queue backlogs are read for `redis`, `database`, `beanstalkd` and `sqs`. Other
@@ -115,7 +118,7 @@ Tools: `app_info`, `doctor`, `routes`, `config`, `models`, `logs`, `artisan`,
 ## More
 
 - [Install channels and download caching](docs/install.md)
-- [Command behaviour](docs/commands.md): `serve`, `ws`, `run`, `up`, `status`, `config`, minimum versions
+- [Command behaviour](docs/commands.md): `serve`, `ws`, `run`, `up`, `status`, `doctor`, `config`, minimum versions
 - [Queue drivers and Redis](docs/queue.md): beanstalkd, SQS, Horizon, failover, clustering, keyspace wake, fixed workers
 - [MCP server](docs/mcp.md): transports, every tool, PHP parsing limits
 - [laraveld.yaml and environment variables](docs/configuration.md)
