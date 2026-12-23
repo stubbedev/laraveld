@@ -317,7 +317,7 @@ Flags:
 
 ## laraveld status
 
-Show every part that up, serve, queue, ws or run runs for the app, from another shell: its state, pid or workers (with a queue group's pending jobs, or "fixed" where laraveld has no probe), port, restarts, reloads and the reason of the last restart or reload. With --json, the state of every running command.
+Show every part that up, serve, queue, ws or run runs for the app, from another shell: its state, pid or workers (with a queue group's pending jobs, or "fixed" where laraveld has no probe), URL or address, restarts, reloads and the reason and age of the last restart or reload. With --json, the state of every running command.
 
 A lazy part is "idle" while it waits for a connection on its port, which starts it.
 

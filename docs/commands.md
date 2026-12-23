@@ -169,8 +169,8 @@ symlink) owned by you with mode 0700.
 
 - `status` shows every part: its state (`starting`, `running`, `backoff`,
   `gave_up`, `stopped`, or `idle` for a lazy part waiting for a connection),
-  pid or workers, port, restarts, reloads and the reason of the last restart or
-  reload. It exits 0 when every part runs or is idle, 1 when one does not and 4
+  pid or workers, URL or address, restarts, reloads, and the reason and age of
+  the last restart or reload. It exits 0 when every part runs or is idle, 1 when one does not and 4
   when nothing runs. `--wait` first waits until every part runs or is idle and
   every running listening part accepts connections, and exits 5 after
   `--timeout` (1m); an idle part's port is held by laraveld and not dialled,

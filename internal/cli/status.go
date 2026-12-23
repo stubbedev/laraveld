@@ -51,8 +51,9 @@ func newStatusCmd(env *Env) *cobra.Command {
 	cmd.Short = "Show what runs for the app and in which state"
 	cmd.Long = "Show every part that " + upName + ", " + serveName + ", " + queueName + ", " + wsName + " or " +
 		runName + " runs for the app, from another shell: its state, pid or workers (with a queue group's pending " +
-		"jobs, or " + strconv.Quote(string(scaling.Fixed)) + " where laraveld has no probe), port, restarts, reloads " +
-		"and the reason of the last restart or reload. With --" + jsonFlag + ", the state of every running command.\n\n" +
+		"jobs, or " + strconv.Quote(string(scaling.Fixed)) + " where laraveld has no probe), URL or address, restarts, " +
+		"reloads and the reason and age of the last restart or reload. With --" + jsonFlag + ", the state of " +
+		"every running command.\n\n" +
 		"A lazy part is " + strconv.Quote(string(rundir.PhaseIdle)) + " while it waits for a connection on its port, " +
 		"which starts it.\n\n" +
 		"Exits 0 when every part is running or idle, 1 when a part is not, and 4 when nothing runs for the app.\n" +

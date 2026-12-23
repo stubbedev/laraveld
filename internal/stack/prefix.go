@@ -42,17 +42,21 @@ func NewConsole(names []string, paint func(sgr, text string) string) *Console {
 	return &Console{mu: sync.Mutex{}, names: names, width: width, paint: paint}
 }
 
+// Prefix is what the console writes before each line of the part called name.
+func (c *Console) Prefix(name string) string {
+	padded := name + strings.Repeat(" ", max(0, c.width-len(name))) + prefixSeparator
+
+	if i := slices.Index(c.names, name); i >= 0 {
+		return c.paint(palette[i%len(palette)], padded)
+	}
+
+	return padded
+}
+
 // Lines returns the writer of name's lines to dst. Its Close writes a last
 // line left without a newline.
 func (c *Console) Lines(dst io.Writer, name string) *Lines {
-	padded := name + strings.Repeat(" ", max(0, c.width-len(name))) + prefixSeparator
-
-	prefix := padded
-	if i := slices.Index(c.names, name); i >= 0 {
-		prefix = c.paint(palette[i%len(palette)], padded)
-	}
-
-	return &Lines{console: c, dst: dst, prefix: []byte(prefix), partial: nil, line: nil}
+	return &Lines{console: c, dst: dst, prefix: []byte(c.Prefix(name)), partial: nil, line: nil}
 }
 
 // Whole returns a writer that writes each write to dst as it is, under the

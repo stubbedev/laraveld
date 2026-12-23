@@ -96,7 +96,7 @@ func TestLogsSelectsEveryPartOfAPrefix(t *testing.T) {
 
 	got := app.run(t, logsName, "workers")
 	requireLogOutput(t, got,
-		stack.Prefixed("workers:big", "out-workers:big"),
+		stack.Prefixed("workers:big  ", "out-workers:big"),
 		stack.Prefixed("workers:small", "out-workers:small"),
 	)
 
@@ -134,7 +134,7 @@ func TestLogsShowWhatAStoppedCommandPrinted(t *testing.T) {
 		t.Fatalf("status exit = %d after a clean exit, want %d; stderr: %s", got.exit, exitNotFound, got.stderr)
 	}
 
-	requireLogOutput(t, app.run(t, logsName), stack.Prefixed(partA, partOutput), stack.Prefixed(partB, partOutput))
+	requireLogOutput(t, app.run(t, logsName), stack.Prefixed(partA, partOutput), stack.Prefixed(partB+" ", partOutput))
 
 	running := startRunWith(t, app.environ, "-C", app.root, jsonArg, runName, "--"+noWatchFlag,
 		"--"+nameFlag, partA, testGrace, "--", "sh", "-c", "echo "+firstRunLine+"; exec sleep 300")

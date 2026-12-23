@@ -239,7 +239,7 @@ func TestLogsShowEachPartsOutput(t *testing.T) {
 
 	got := app.run(t, logsName)
 	if got.exit != exitOK || !strings.Contains(got.stdout, stack.Prefixed(partA, partOutput)+"\n") ||
-		!strings.Contains(got.stdout, stack.Prefixed(partB, partOutput)+"\n") {
+		!strings.Contains(got.stdout, stack.Prefixed(partB+" ", partOutput)+"\n") {
 		t.Fatalf("logs exit = %d, stdout = %q; want both parts' output", got.exit, got.stdout)
 	}
 

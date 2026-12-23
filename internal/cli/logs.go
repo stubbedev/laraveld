@@ -36,9 +36,9 @@ type logsFlags struct {
 }
 
 type logLine struct {
-	Name     string `json:"name"`
-	Line     string `json:"line"`
-	prefixed bool
+	Name   string `json:"name"`
+	Line   string `json:"line"`
+	prefix string
 }
 
 type partTail struct {
@@ -48,24 +48,27 @@ type partTail struct {
 
 type logWriter struct {
 	out      Output
-	prefixed bool
+	prefixes map[string]string
 }
 
-func newLogWriter(out Output, names []string) logWriter {
-	return logWriter{out: out, prefixed: len(names) > 1}
+func newLogWriter(out Output, paint painter, names []string) logWriter {
+	prefixes := make(map[string]string, len(names))
+
+	if len(names) > 1 {
+		console := stack.NewConsole(names, paint)
+		for _, name := range names {
+			prefixes[name] = console.Prefix(name)
+		}
+	}
+
+	return logWriter{out: out, prefixes: prefixes}
 }
 
 func (w logWriter) write(name, line string) error {
-	return w.out.Line(logLine{Name: name, Line: line, prefixed: w.prefixed})
+	return w.out.Line(logLine{Name: name, Line: line, prefix: w.prefixes[name]})
 }
 
-func (l logLine) String() string {
-	if !l.prefixed {
-		return l.Line
-	}
-
-	return stack.Prefixed(l.Name, l.Line)
-}
+func (l logLine) String() string { return l.prefix + l.Line }
 
 func newLogsCmd(env *Env) *cobra.Command {
 	var flags logsFlags
@@ -145,7 +148,7 @@ func (f *logsFlags) run(ctx context.Context, env *Env, args []string) error {
 		names = selected
 	}
 
-	logs := newLogWriter(env.Output(), names)
+	logs := newLogWriter(env.Output(), env.stdoutStyle().paint, names)
 
 	tails, err := f.print(logs, app.dir, names)
 	if err != nil {
