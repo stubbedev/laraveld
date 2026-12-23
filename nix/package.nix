@@ -30,7 +30,7 @@
         # go.sum: `nix build` prints the expected hash on mismatch, or run
         # `just sync-flake`.
         # go-sum: 8807e9158c5fc0b67ccdf7a124673d4227007698b7c7e349caab90448d146299
-        vendorHash = "sha256-BFSLNA4VDOkUtgT1osp27VZ36KDpEyUWwe6MNKnrq0E=";
+        vendorHash = "sha256-qfKhqsrzDDWczwCcDqKlGDPOfl8JOJ2TJcr7cdsp1TM=";
 
         subPackages = ["."];
 
