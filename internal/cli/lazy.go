@@ -38,16 +38,19 @@ type listening struct {
 	clock clock.Clock
 	// watching is what the part reacts to, and watch starts watching it.
 	watching watchSet
-	watch    func(ctx context.Context) (<-chan watch.Batch, error)
+	watch    changeSource
 }
 
 func (e *Env) listening(app loadedApp, state rundir.Part, lazily bool) listening {
-	watching := app.watching()
-
 	return listening{
-		state: state, lazy: lazily, idle: app.cfg.Idle, clock: e.process.clock, watching: watching,
-		watch: func(ctx context.Context) (<-chan watch.Batch, error) { return watching.start(ctx, e, app.root) },
+		state: state, lazy: lazily, idle: app.cfg.Idle, clock: e.process.clock,
+		watching: app.watching(), watch: e.changesOf(app),
 	}
+}
+
+// changesOf watches what app reacts to.
+func (e *Env) changesOf(app loadedApp) changeSource {
+	return func(ctx context.Context) (<-chan watch.Batch, error) { return app.watching().start(ctx, e, app.root) }
 }
 
 func (l listening) part(plan func(server serve.Listen) partRunner) plannedPart {

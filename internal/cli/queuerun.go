@@ -13,6 +13,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/queue"
 	"github.com/stubbedev/laraveld/internal/stack"
 	"github.com/stubbedev/laraveld/internal/supervise"
+	"github.com/stubbedev/laraveld/internal/watch"
 )
 
 // drainTarget is the drain requests of the part called name.
@@ -28,19 +29,28 @@ type queueUnit struct {
 	run     func(ctx context.Context, fail context.CancelFunc) error
 }
 
+// workerStarter is what starts the workers of a group, each as spec says and
+// writing to output.
+type workerStarter func(spec procgroup.Spec, output Output) startWorker
+
 func (p queuePlan) run(ctx context.Context, outputs partOutputs, feed stack.Feed) error {
 	first := p.conns[0]
 	out := newQueueOutput(outputs, outputs(first.partName(first.groups[0])))
 
-	units, err := p.units(ctx, out)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	watching := newWorkerWatch(p.watch)
+	start := func(spec procgroup.Spec, output Output) startWorker {
+		return watching.watched(ctx, p.starter(spec, output))
+	}
+
+	units, err := p.units(ctx, out, start)
 	if err != nil {
 		return err
 	}
 
 	out.announce(p.conns)
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	var (
 		running sync.WaitGroup
@@ -55,7 +65,7 @@ func (p queuePlan) run(ctx context.Context, outputs partOutputs, feed stack.Feed
 		running.Go(func() { errs[slot] = unit.run(ctx, cancel) })
 	}
 
-	dispatchErr := dispatch(ctx, feed, targets)
+	dispatchErr := dispatch(ctx, feed.Restarts, watching.changes, targets)
 
 	cancel()
 	running.Wait()
@@ -71,14 +81,14 @@ func (p queuePlan) run(ctx context.Context, outputs partOutputs, feed stack.Feed
 // units is one unit per connection: autoscaled on the probe of a probed
 // connection, fixed otherwise. It opens every probe first, so a connection
 // that cannot be read starts no worker anywhere.
-func (p queuePlan) units(ctx context.Context, out *queueOutput) ([]queueUnit, error) {
+func (p queuePlan) units(ctx context.Context, out *queueOutput, start workerStarter) ([]queueUnit, error) {
 	units := make([]queueUnit, 0, len(p.conns))
 	probes := make([]queue.Probe, 0, len(p.conns))
 
 	for _, conn := range p.conns {
 		probed, ok := conn.workers.Connection.Probed()
 		if !ok {
-			units = append(units, p.fixedUnit(conn, out))
+			units = append(units, p.fixedUnit(conn, out, start))
 
 			continue
 		}
@@ -97,13 +107,13 @@ func (p queuePlan) units(ctx context.Context, out *queueOutput) ([]queueUnit, er
 		}
 
 		probes = append(probes, probe)
-		units = append(units, p.probedUnit(conn, probe, out))
+		units = append(units, p.probedUnit(conn, probe, out, start))
 	}
 
 	return units, nil
 }
 
-func (p queuePlan) fixedUnit(conn connectionPlan, out *queueOutput) queueUnit {
+func (p queuePlan) fixedUnit(conn connectionPlan, out *queueOutput, start workerStarter) queueUnit {
 	targets := make([]drainTarget, len(conn.groups))
 	runs := make([]func(ctx context.Context) error, len(conn.groups))
 
@@ -111,7 +121,7 @@ func (p queuePlan) fixedUnit(conn connectionPlan, out *queueOutput) queueUnit {
 		part := conn.partName(group)
 		drains := make(chan struct{}, 1)
 		fixed := queue.NewFixed(group, conn.workers, queue.Deps{
-			Start: p.starter(conn.spec, out.outputs(part)),
+			Start: start(conn.spec, out.outputs(part)),
 			Clock: p.clock,
 			Emit:  func(event queue.Event) { out.event(part, event) },
 		})
@@ -127,13 +137,15 @@ func (p queuePlan) fixedUnit(conn connectionPlan, out *queueOutput) queueUnit {
 	}}
 }
 
-func (p queuePlan) probedUnit(conn connectionPlan, probe queue.Probe, out *queueOutput) queueUnit {
+func (p queuePlan) probedUnit(
+	conn connectionPlan, probe queue.Probe, out *queueOutput, start workerStarter,
+) queueUnit {
 	idled := make(chan struct{}, 1)
 	runs := make([]*groupRun, len(conn.groups))
 	targets := make([]drainTarget, len(conn.groups))
 
 	for i, group := range conn.groups {
-		runs[i] = p.groupRun(conn, group, out, idled)
+		runs[i] = p.groupRun(conn, group, out, idled, start)
 		targets[i] = drainTarget{name: runs[i].part, drains: runs[i].drains}
 	}
 
@@ -216,7 +228,7 @@ func (p queuePlan) newWake(conn connectionPlan, poll *poller) (*queue.Wake, bool
 	})
 }
 
-func (p queuePlan) starter(spec procgroup.Spec, output Output) func([]string) (queue.Process, error) {
+func (p queuePlan) starter(spec procgroup.Spec, output Output) startWorker {
 	spec.Stdout = output.ChildStdout()
 	spec.Stderr = output.ChildStderr()
 
@@ -237,6 +249,7 @@ func (p queuePlan) groupRun(
 	group queue.Group,
 	out *queueOutput,
 	idled chan<- struct{},
+	start workerStarter,
 ) *groupRun {
 	part := conn.partName(group)
 	run := &groupRun{
@@ -250,7 +263,7 @@ func (p queuePlan) groupRun(
 		nextDue:  time.Time{},
 	}
 	run.scaler = queue.NewScaler(group, conn.workers, queue.Deps{
-		Start: p.starter(conn.spec, out.outputs(part)),
+		Start: start(conn.spec, out.outputs(part)),
 		Clock: p.clock,
 		Emit:  run.emitTo(out, idled),
 	})
@@ -260,25 +273,19 @@ func (p queuePlan) groupRun(
 
 // dispatch drains the parts a restart names, and every part on a change,
 // until ctx ends or watching for changes fails.
-func dispatch(ctx context.Context, feed stack.Feed, targets []drainTarget) error {
-	changes := feed.Changes
-
+func dispatch(
+	ctx context.Context, restarts <-chan stack.Restart, changes <-chan watch.Batch, targets []drainTarget,
+) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case restart := <-feed.Restarts:
+		case restart := <-restarts:
 			drain(slices.DeleteFunc(slices.Clone(targets), func(target drainTarget) bool {
 				return target.name != restart.Name
 			}))
 			close(restart.Done)
-		case batch, ok := <-changes:
-			if !ok {
-				changes = nil
-
-				continue
-			}
-
+		case batch := <-changes:
 			if batch.Err != nil {
 				return fmt.Errorf("watch for changes: %w", batch.Err)
 			}

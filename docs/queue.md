@@ -54,7 +54,8 @@ too, its key with `-` for `_` (`--queues`, `--jobs-per-worker`, `--max-time`,
 not give at their defaults, so a one-off run needs no `laraveld.yaml`. A code
 change drains every
 worker: each finishes its current job and a fresh one takes over. SIGTERM sends
-SIGTERM to every worker, waits `--grace` (30s) and kills what is left.
+SIGTERM to every worker, waits `--grace` (30s) and kills what is left. While no worker runs, the
+queue watches no files.
 
 ```sh
 laraveld queue
