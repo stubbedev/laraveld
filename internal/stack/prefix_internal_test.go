@@ -3,6 +3,7 @@ package stack
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,5 +115,32 @@ func TestConcurrentWritersNeverInterleaveWithinALine(t *testing.T) {
 		if !found || !strings.HasPrefix(line, name+" line ") || !strings.HasSuffix(line, " end\n") {
 			t.Fatalf("write %q is not one whole line of its part", write)
 		}
+	}
+}
+
+type recordedWrites []string
+
+func (w *recordedWrites) Write(data []byte) (int, error) {
+	*w = append(*w, string(data))
+
+	return len(data), nil
+}
+
+func TestLinesWritesTheLinesOfOneWriteAtOnce(t *testing.T) {
+	t.Parallel()
+
+	var out recordedWrites
+
+	lines := NewConsole([]string{"a"}, uncolored).Lines(&out, "a")
+
+	for _, output := range []string{"one\ntwo\nthr", "ee\n", "unfinished"} {
+		_, err := lines.Write([]byte(output))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if want := (recordedWrites{"a | one\na | two\n", "a | three\n"}); !slices.Equal(out, want) {
+		t.Errorf("writes = %q, want %q", out, want)
 	}
 }

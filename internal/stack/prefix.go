@@ -21,8 +21,8 @@ func Prefixed(name, line string) string { return name + prefixSeparator + line }
 var palette = []string{"36", "33", "32", "35", "34", "96", "93", "92", "95", "94"}
 
 // Console writes the output of the stack's parts to shared streams: whole
-// lines, one write per line under one lock, each prefixed with its part's
-// name padded to the longest name.
+// lines, written under one lock, each prefixed with its part's name padded to
+// the longest name.
 type Console struct {
 	mu    sync.Mutex
 	names []string
@@ -56,7 +56,7 @@ func (c *Console) Prefix(name string) string {
 // Lines returns the writer of name's lines to dst. Its Close writes a last
 // line left without a newline.
 func (c *Console) Lines(dst io.Writer, name string) *Lines {
-	return &Lines{console: c, dst: dst, prefix: []byte(c.Prefix(name)), partial: nil, line: nil}
+	return &Lines{console: c, dst: dst, prefix: []byte(c.Prefix(name)), partial: nil, ended: nil}
 }
 
 // Whole returns a writer that writes each write to dst as it is, under the
@@ -71,12 +71,12 @@ type Lines struct {
 	dst     io.Writer
 	prefix  []byte
 	partial []byte
-	line    []byte
+	ended   []byte
 }
 
-// Write writes every complete line of data with the prefix, and keeps an
-// unfinished last line until the next write completes it or it grows past
-// 64 KiB.
+// Write writes the complete lines of data with the prefix, all in one write,
+// and keeps an unfinished last line until the next write completes it or it
+// grows past 64 KiB.
 func (l *Lines) Write(data []byte) (int, error) {
 	l.console.mu.Lock()
 	defer l.console.mu.Unlock()
@@ -86,21 +86,23 @@ func (l *Lines) Write(data []byte) (int, error) {
 		line, after, found := bytes.Cut(rest, []byte{'\n'})
 		l.partial = append(l.partial, line...)
 
-		if !found && len(l.partial) < maxLineBytes {
-			return len(data), nil
-		}
-
-		err := l.flush()
-		if err != nil {
-			return 0, err
+		if found || len(l.partial) >= maxLineBytes {
+			l.endLine()
 		}
 
 		if !found {
-			return len(data), nil
+			break
 		}
 
 		rest = after
 	}
+
+	err := l.flush()
+	if err != nil {
+		return 0, err
+	}
+
+	return len(data), nil
 }
 
 // Close writes a last line left without a newline.
@@ -108,20 +110,28 @@ func (l *Lines) Close() error {
 	l.console.mu.Lock()
 	defer l.console.mu.Unlock()
 
-	if len(l.partial) == 0 {
-		return nil
+	if len(l.partial) > 0 {
+		l.endLine()
 	}
 
 	return l.flush()
 }
 
-func (l *Lines) flush() error {
-	l.line = append(append(append(l.line[:0], l.prefix...), l.partial...), '\n')
+func (l *Lines) endLine() {
+	l.ended = append(append(append(l.ended, l.prefix...), l.partial...), '\n')
 	l.partial = l.partial[:0]
+}
 
-	_, err := l.dst.Write(l.line)
+func (l *Lines) flush() error {
+	if len(l.ended) == 0 {
+		return nil
+	}
+
+	_, err := l.dst.Write(l.ended)
+	l.ended = l.ended[:0]
+
 	if err != nil {
-		return fmt.Errorf("write a line of output: %w", err)
+		return fmt.Errorf("write lines of output: %w", err)
 	}
 
 	return nil
