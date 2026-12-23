@@ -17,6 +17,8 @@ const (
 	slow          = "slow"
 	secondRequest = "r-3"
 	slowQuery     = "q-2"
+	firstBatch    = "b-1"
+	secondBatch   = "b-2"
 	firstRequest  = "r-1"
 	bothTagged    = "q-4"
 	admin         = "Auth:1"
@@ -25,13 +27,13 @@ const (
 	third         = "2026-01-01 12:00:00"
 )
 
-func openStore(t *testing.T, stmts ...string) (*telescope.Store, *sql.DB, error) {
+func openStore(t *testing.T, prefix string, stmts ...string) (*telescope.Store, *sql.DB, error) {
 	t.Helper()
 
 	path, handle := dbconntest.SQLite(t, stmts...)
 	proj := laraveltest.Project(t, laraveltest.Files{
 		"config/database.php": `<?php return ['default' => 'sqlite', 'connections' => ['sqlite' => [` +
-			`'driver' => 'sqlite', 'database' => '` + path + `']]];`,
+			`'driver' => 'sqlite', 'prefix' => '` + prefix + `', 'database' => '` + path + `']]];`,
 	})
 
 	store, err := telescope.Open(t.Context(), proj, "")
@@ -42,23 +44,25 @@ func openStore(t *testing.T, stmts ...string) (*telescope.Store, *sql.DB, error)
 	return store, handle, err //nolint:wrapcheck // the test asserts what Open returns
 }
 
-// recorded is a store of four entries, r-1 to q-4, whose UUIDs end in their
+// recorded is a store, on a connection with a table prefix, of four entries, r-1 to q-4, whose UUIDs end in their
 // sequence.
-func recorded(t *testing.T) (*telescope.Store, *sql.DB) {
+func recorded(t *testing.T, prefix string) (*telescope.Store, *sql.DB) {
 	t.Helper()
 
-	store, handle, err := openStore(t,
-		`CREATE TABLE telescope_entries (sequence integer primary key, uuid varchar unique, batch_id varchar, `+
+	store, handle, err := openStore(
+		t,
+		prefix,
+		`CREATE TABLE `+prefix+`telescope_entries (sequence integer primary key, uuid varchar unique, batch_id varchar, `+
 			`type varchar, content text, created_at datetime)`,
-		`CREATE INDEX telescope_entries_batch_id_index ON telescope_entries (batch_id)`,
-		`CREATE INDEX telescope_entries_created_at_index ON telescope_entries (created_at)`,
-		`CREATE TABLE telescope_entries_tags (entry_uuid varchar, tag varchar, primary key (entry_uuid, tag))`,
-		`INSERT INTO telescope_entries (uuid, batch_id, type, content, created_at) VALUES
+		`CREATE INDEX `+prefix+`telescope_entries_batch_id_index ON `+prefix+`telescope_entries (batch_id)`,
+		`CREATE INDEX `+prefix+`telescope_entries_created_at_index ON `+prefix+`telescope_entries (created_at)`,
+		`CREATE TABLE `+prefix+`telescope_entries_tags (entry_uuid varchar, tag varchar, primary key (entry_uuid, tag))`,
+		`INSERT INTO `+prefix+`telescope_entries (uuid, batch_id, type, content, created_at) VALUES
 			('r-1', 'b-1', 'request', '{"uri":"/a"}', '`+first+`'),
 			('q-2', 'b-1', 'query', '{"sql":"select 1"}', '`+first+`'),
 			('r-3', 'b-2', 'request', '{"uri":"/b"}', '`+second+`'),
 			('q-4', 'b-2', 'query', '{"sql":"select 2"}', '`+third+`')`,
-		`INSERT INTO telescope_entries_tags (entry_uuid, tag) VALUES
+		`INSERT INTO `+prefix+`telescope_entries_tags (entry_uuid, tag) VALUES
 			('q-2', 'slow'), ('q-4', 'slow'), ('q-4', 'Auth:1'), ('r-3', 'Auth:1')`,
 	)
 	if err != nil {
@@ -80,7 +84,7 @@ func uuids(entries []telescope.Entry) []string {
 func TestNewestSelectsEntries(t *testing.T) {
 	t.Parallel()
 
-	store, _ := recorded(t)
+	store, _ := recorded(t, "")
 	everything := telescope.Filter{Before: 0, Type: "", Batch: "", Since: "", Tags: nil}
 
 	for name, test := range map[string]struct {
@@ -92,7 +96,7 @@ func TestNewestSelectsEntries(t *testing.T) {
 		"limit":       {func(*telescope.Filter) {}, 2, []string{bothTagged, secondRequest}},
 		"before":      {func(f *telescope.Filter) { f.Before = 3 }, 10, []string{slowQuery, firstRequest}},
 		"type":        {func(f *telescope.Filter) { f.Type = requests }, 10, []string{secondRequest, firstRequest}},
-		"batch":       {func(f *telescope.Filter) { f.Batch = "b-1" }, 10, []string{slowQuery, firstRequest}},
+		"batch":       {func(f *telescope.Filter) { f.Batch = firstBatch }, 10, []string{slowQuery, firstRequest}},
 		"since":       {func(f *telescope.Filter) { f.Since = second }, 10, []string{bothTagged, secondRequest}},
 		"tag":         {func(f *telescope.Filter) { f.Tags = []string{slow} }, 10, []string{bothTagged, slowQuery}},
 		"every tag":   {func(f *telescope.Filter) { f.Tags = []string{slow, admin} }, 10, []string{bothTagged}},
@@ -119,14 +123,15 @@ func TestNewestSelectsEntries(t *testing.T) {
 func TestFindReadsAnEntry(t *testing.T) {
 	t.Parallel()
 
-	store, _ := recorded(t)
+	store, _ := recorded(t, "")
 
 	entry, found, err := store.Find(t.Context(), secondRequest)
 	if err != nil || !found {
 		t.Fatalf("find r-3: found %t, %v", found, err)
 	}
 
-	if entry.Sequence != 3 || entry.BatchID != "b-2" || entry.CreatedAt != second || entry.Content != `{"uri":"/b"}` {
+	if entry.Sequence != 3 || entry.BatchID != secondBatch || entry.CreatedAt != second ||
+		entry.Content != `{"uri":"/b"}` {
 		t.Errorf("entry = %+v", entry)
 	}
 
@@ -139,9 +144,9 @@ func TestFindReadsAnEntry(t *testing.T) {
 func TestInBatchesReadsOneKind(t *testing.T) {
 	t.Parallel()
 
-	store, _ := recorded(t)
+	store, _ := recorded(t, "")
 
-	entries, err := store.InBatches(t.Context(), queries, []string{"b-1", "b-2"})
+	entries, err := store.InBatches(t.Context(), queries, []string{firstBatch, secondBatch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +156,7 @@ func TestInBatchesReadsOneKind(t *testing.T) {
 		got[entry.BatchID] = entry.Content
 	}
 
-	if len(entries) != 2 || got["b-1"] != `{"sql":"select 1"}` || got["b-2"] != `{"sql":"select 2"}` {
+	if len(entries) != 2 || got[firstBatch] != `{"sql":"select 1"}` || got[secondBatch] != `{"sql":"select 2"}` {
 		t.Errorf("query entries by batch = %q", got)
 	}
 }
@@ -162,7 +167,7 @@ func TestPruneDeletesWhatIsOlder(t *testing.T) {
 	// More than one statement deletes.
 	const more = 1500
 
-	store, handle := recorded(t)
+	store, handle := recorded(t, "")
 
 	_, err := handle.ExecContext(t.Context(),
 		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
@@ -191,10 +196,41 @@ func TestPruneDeletesWhatIsOlder(t *testing.T) {
 	}
 }
 
+func TestStoreUsesTheTablePrefix(t *testing.T) {
+	t.Parallel()
+
+	store, _ := recorded(t, "app_")
+
+	slowOnes, err := store.Newest(t.Context(),
+		telescope.Filter{Before: 4, Type: queries, Batch: firstBatch, Since: first, Tags: []string{slow}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := uuids(slowOnes); !slices.Equal(got, []string{slowQuery}) {
+		t.Errorf("slow queries = %q, want %q", got, slowQuery)
+	}
+
+	_, found, err := store.Find(t.Context(), secondRequest)
+	if err != nil || !found {
+		t.Errorf("find %s: found %t, %v", secondRequest, found, err)
+	}
+
+	inBatch, err := store.InBatches(t.Context(), queries, []string{secondBatch})
+	if err != nil || len(inBatch) != 1 {
+		t.Errorf("queries of a batch = %+v, %v, want one", inBatch, err)
+	}
+
+	pruned, err := store.Prune(t.Context(), second)
+	if err != nil || pruned != 2 {
+		t.Errorf("pruned %d entries, %v, want 2", pruned, err)
+	}
+}
+
 func TestOpenTellsThatTelescopeIsMissing(t *testing.T) {
 	t.Parallel()
 
-	_, _, err := openStore(t, `CREATE TABLE users (id integer primary key)`)
+	_, _, err := openStore(t, "", `CREATE TABLE users (id integer primary key)`)
 	if !errors.Is(err, telescope.ErrUnavailable) {
 		t.Errorf("open without Telescope's tables = %v, want ErrUnavailable", err)
 	}
