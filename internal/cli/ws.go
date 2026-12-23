@@ -100,7 +100,7 @@ func (f *wsFlags) run(cmd *cobra.Command, env *Env, extra []string) error {
 		return invalid(err)
 	}
 
-	plan, err := chooseAndPlanWS(env, app, wsRequest{
+	plan, err := chooseAndPlanWS(env, f.noWatch.of(app), wsRequest{
 		host:     f.host,
 		port:     f.port,
 		portVars: wsPortVars(),
@@ -114,7 +114,7 @@ func (f *wsFlags) run(cmd *cobra.Command, env *Env, extra []string) error {
 	return runPart(
 		cmd.Context(),
 		env,
-		partRun{root: app.root, command: wsName, watching: f.noWatch.of(app), part: plan.part()},
+		partRun{root: app.root, command: wsName, part: plan.part()},
 	)
 }
 

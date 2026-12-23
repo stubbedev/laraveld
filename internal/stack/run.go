@@ -35,12 +35,9 @@ type Runner func(ctx context.Context, feed Feed) error
 // them.
 type Unit struct {
 	Parts []Part
+	// Watch says whether the unit is fed the app's file changes.
+	Watch bool
 	Run   Runner
-}
-
-// watches says whether any of the unit's parts reacts to file changes.
-func (u Unit) watches() bool {
-	return slices.ContainsFunc(u.Parts, func(part Part) bool { return part.Watch })
 }
 
 // Bundle splits parts into the sets that run as one unit, in the order of
@@ -110,8 +107,8 @@ type Deps struct {
 // Run runs every unit at once until ctx ends, and returns once all have
 // stopped. A unit whose Runner returns while ctx lasts is reported as Down
 // and run again on the next batch of changes it watches, or on a request to
-// restart one of its parts; the others keep running. A unit watches when any
-// of its parts does. Run returns the errors of the units' last runs.
+// restart one of its parts; the others keep running. Run returns the errors of
+// the units' last runs.
 func Run(ctx context.Context, units []Unit, deps Deps) error {
 	feeds, routes := feedsOf(units, deps.Feed.Changes)
 	errs := make([]error, len(units))
@@ -144,7 +141,7 @@ func feedsOf(units []Unit, changes <-chan watch.Batch) ([]Feed, []chan<- Restart
 	watching := 0
 
 	for _, unit := range units {
-		if unit.watches() {
+		if unit.Watch {
 			watching++
 		}
 	}
@@ -152,7 +149,7 @@ func feedsOf(units []Unit, changes <-chan watch.Batch) ([]Feed, []chan<- Restart
 	fanned := watch.Fanout(changes, watching)
 
 	for i, unit := range units {
-		if unit.watches() {
+		if unit.Watch {
 			feeds[i].Changes, fanned = fanned[0], fanned[1:]
 		}
 	}

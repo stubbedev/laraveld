@@ -186,7 +186,7 @@ func TestPlanDetails(t *testing.T) {
 
 	want := []Part{
 		builtIn(ServeName, Serve),
-		{Name: QueuePartName(mailGroup), Kind: Queue, Watch: true, Group: mailGroup, Process: noProcess(), WS: noWS()},
+		{Name: QueuePartName(mailGroup), Kind: Queue, Group: mailGroup, Process: noProcess(), WS: noWS()},
 		processPart(ViteName, devconfig.Process{
 			Run: devconfig.Command{"pnpm", "run", "dev"}, Watch: false, Cwd: "", Env: nil,
 			Port: 0, PortEnv: "", Lazy: false, URL: "",
@@ -194,7 +194,7 @@ func TestPlanDetails(t *testing.T) {
 	}
 
 	if !slices.EqualFunc(parts, want, func(a, b Part) bool {
-		return a.Name == b.Name && a.Kind == b.Kind && a.Watch == b.Watch && a.Group == b.Group &&
+		return a.Name == b.Name && a.Kind == b.Kind && a.Group == b.Group &&
 			slices.Equal(a.Process.Run, b.Process.Run)
 	}) {
 		t.Fatalf("parts %+v, want %+v", parts, want)

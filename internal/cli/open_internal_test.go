@@ -45,7 +45,7 @@ func openStates(urls map[string]string) []rundir.Part {
 func openParts() []stack.Part {
 	process := func(name string) stack.Part {
 		return stack.Part{
-			Name: name, Kind: stack.Process, Watch: false, Group: "", Process: noProcessConfig(), WS: noWSChoice(),
+			Name: name, Kind: stack.Process, Group: "", Process: noProcessConfig(), WS: noWSChoice(),
 		}
 	}
 
@@ -53,7 +53,6 @@ func openParts() []stack.Part {
 		{
 			Name:    stack.ServeName,
 			Kind:    stack.Serve,
-			Watch:   true,
 			Group:   "",
 			Process: noProcessConfig(),
 			WS:      noWSChoice(),
@@ -61,7 +60,6 @@ func openParts() []stack.Part {
 		{
 			Name:    stack.WSName,
 			Kind:    stack.WebSocket,
-			Watch:   true,
 			Group:   "",
 			Process: noProcessConfig(),
 			WS:      noWSChoice(),
@@ -371,7 +369,7 @@ func TestBrowserOpenReportsTheOpenersFailure(t *testing.T) {
 func TestUpOpensALazyPartAtOnce(t *testing.T) {
 	t.Parallel()
 
-	app, port := lazyApp(t)
+	app, port := lazyApp(t, "")
 	opened := make(chan string, 1)
 
 	live := startLive(t, app.environ, func(ctx context.Context, process host) int {

@@ -175,7 +175,7 @@ func (f *queueFlags) run(cmd *cobra.Command, env *Env, args []string) error {
 		return err
 	}
 
-	plan, err := f.plan(cmd, env, app, args)
+	plan, err := f.plan(cmd, env, f.noWatch.of(app), args)
 	if err != nil {
 		return err
 	}
@@ -183,7 +183,7 @@ func (f *queueFlags) run(cmd *cobra.Command, env *Env, args []string) error {
 	return runPart(
 		cmd.Context(),
 		env,
-		partRun{root: app.root, command: queueName, watching: f.noWatch.of(app), part: plan.part()},
+		partRun{root: app.root, command: queueName, part: plan.part()},
 	)
 }
 

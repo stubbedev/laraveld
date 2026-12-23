@@ -39,6 +39,8 @@ type queuePlan struct {
 	wake    bool
 	claims  rundir.Claims
 	clock   clock.Clock
+	// watching is what drains the workers when it changes.
+	watching watchSet
 }
 
 // connectionPlan is the groups that run on one queue connection of
@@ -84,13 +86,14 @@ func planQueue(env *Env, app loadedApp, cfg devconfig.Queue, req queueRequest) (
 	}
 
 	return queuePlan{
-		project: app.project,
-		conns:   conns,
-		starts:  env.process.groups,
-		grace:   req.grace,
-		wake:    req.wake,
-		claims:  claims,
-		clock:   env.process.clock,
+		project:  app.project,
+		conns:    conns,
+		starts:   env.process.groups,
+		grace:    req.grace,
+		wake:     req.wake,
+		claims:   claims,
+		clock:    env.process.clock,
+		watching: app.watching(),
 	}, nil
 }
 
@@ -191,5 +194,5 @@ func (p queuePlan) part() plannedPart {
 		}
 	}
 
-	return plannedPart{parts: parts, run: p.run}
+	return plannedPart{parts: parts, watching: p.watching, run: p.run}
 }

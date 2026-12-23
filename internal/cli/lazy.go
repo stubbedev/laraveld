@@ -13,6 +13,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/rundir"
 	"github.com/stubbedev/laraveld/internal/serve"
 	"github.com/stubbedev/laraveld/internal/stack"
+	"github.com/stubbedev/laraveld/internal/watch"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -28,31 +29,45 @@ type partRunner func(ctx context.Context, outputs partOutputs, feed stack.Feed) 
 // listening is a part whose server listens on the address of its state:
 // planned for that address, or, when lazy, started on the first connection
 // to it and stopped after idle, planned at each start for a free loopback
-// address laraveld proxies the public address to.
+// address laraveld proxies the public address to. A lazy part watches files
+// only while it runs.
 type listening struct {
 	state rundir.Part
 	lazy  bool
 	idle  devconfig.Duration
 	clock clock.Clock
+	// watching is what the part reacts to, and watch starts watching it.
+	watching watchSet
+	watch    func(ctx context.Context) (<-chan watch.Batch, error)
 }
 
 func (e *Env) listening(app loadedApp, state rundir.Part, lazily bool) listening {
-	return listening{state: state, lazy: lazily, idle: app.cfg.Idle, clock: e.process.clock}
+	watching := app.watching()
+
+	return listening{
+		state: state, lazy: lazily, idle: app.cfg.Idle, clock: e.process.clock, watching: watching,
+		watch: func(ctx context.Context) (<-chan watch.Batch, error) { return watching.start(ctx, e, app.root) },
+	}
 }
 
 func (l listening) part(plan func(server serve.Listen) partRunner) plannedPart {
 	parts := []rundir.Part{l.state}
 	if !l.lazy {
-		return plannedPart{parts: parts, run: plan(serve.Listen{Host: l.state.Host, Port: l.state.Port})}
+		return plannedPart{
+			parts: parts, watching: l.watching, run: plan(serve.Listen{Host: l.state.Host, Port: l.state.Port}),
+		}
 	}
 
-	return plannedPart{parts: parts, run: func(ctx context.Context, outputs partOutputs, feed stack.Feed) error {
-		return l.runLazily(ctx, outputs, feed, plan)
-	}}
+	return plannedPart{
+		parts: parts, watching: watchSet{include: nil, exclude: nil},
+		run: func(ctx context.Context, outputs partOutputs, feed stack.Feed) error {
+			return l.runLazily(ctx, outputs, feed.Restarts, plan)
+		},
+	}
 }
 
 func (l listening) runLazily(
-	ctx context.Context, outputs partOutputs, feed stack.Feed, plan func(server serve.Listen) partRunner,
+	ctx context.Context, outputs partOutputs, restarts <-chan stack.Restart, plan func(server serve.Listen) partRunner,
 ) error {
 	out := outputs(l.state.Name)
 
@@ -62,6 +77,7 @@ func (l listening) runLazily(
 	err := lazy.Serve(ctx, lazy.Part{
 		Name:   l.state.Name,
 		Public: l.state.Address(),
+		Watch:  l.watch,
 		Plan: func(ctx context.Context) (lazy.Server, error) {
 			port, err := portprobe.Probe(ctx, serve.DefaultHost, portprobe.AnyPort)
 			if err != nil {
@@ -83,7 +99,7 @@ func (l listening) runLazily(
 		Idle:         time.Duration(l.idle),
 		StartTimeout: lazy.StartTimeout,
 		Events:       func(event lazy.Event) { events.report(event) },
-	}, feed)
+	}, restarts)
 
 	return errors.Join(err, events.err)
 }

@@ -55,15 +55,21 @@ type runFlags struct {
 
 type partOutputs func(name string) Output
 
+// plannedPart is parts and what runs them, fed the changes of the files
+// watching names.
 type plannedPart struct {
-	parts []rundir.Part
-	run   partRunner
+	parts    []rundir.Part
+	watching watchSet
+	run      partRunner
 }
 
+// watchSet is the files a part reacts to; the zero watchSet is none.
 type watchSet struct {
 	include []string
 	exclude []string
 }
+
+func (w watchSet) empty() bool { return w.include == nil }
 
 // watchSwitch is the --no-watch flag of a command that watches the app's
 // watch set unless it is given.
@@ -139,7 +145,7 @@ func (f *runFlags) run(cmd *cobra.Command, env *Env, argv []string) error {
 	envFile := laravel.SelectEnvFile(root, env.EnvName(), env.processEnv())
 	watching := watchSet{include: f.include(envFile), exclude: watch.LaravelDefaults.Exclude}
 
-	return runPart(cmd.Context(), env, partRun{root: root, command: runName, watching: watching, part: command.part()})
+	return runPart(cmd.Context(), env, partRun{root: root, command: runName, part: command.part(watching)})
 }
 
 func (f *runFlags) include(envFile string) []string {
@@ -182,6 +188,10 @@ func processPart(env *Env, app loadedApp, name string, process devconfig.Process
 		state.URL = cmp.Or(process.ExpandedURL(state.Host, port), serve.HTTPScheme+state.Address())
 	}
 
+	if !process.Watch {
+		app = app.unwatched()
+	}
+
 	return env.listening(app, state, process.Lazy).part(func(server serve.Listen) partRunner {
 		return processCommand(env, app.root, name, process, server).runner()
 	}), nil
@@ -222,10 +232,9 @@ func processCommand(env *Env, root, name string, process devconfig.Process, list
 }
 
 type partRun struct {
-	root     string
-	command  string
-	watching watchSet
-	part     plannedPart
+	root    string
+	command string
+	part    plannedPart
 }
 
 func runPart(ctx context.Context, env *Env, run partRun) error {
@@ -241,7 +250,7 @@ func runPart(ctx context.Context, env *Env, run partRun) error {
 
 			base := env.Output()
 
-			changes, err := run.watching.start(ctx, env, run.root)
+			changes, err := run.part.watching.start(ctx, env, run.root)
 			if err != nil {
 				return err
 			}
@@ -271,18 +280,18 @@ func (w *watchSwitch) register(flags *pflag.FlagSet, usage string) {
 	flags.BoolVar(&w.off, noWatchFlag, false, usage)
 }
 
-func (w *watchSwitch) of(app loadedApp) watchSet {
+func (w *watchSwitch) of(app loadedApp) loadedApp {
 	if w.off {
-		return watchSet{include: nil, exclude: nil}
+		return app.unwatched()
 	}
 
-	return app.watching()
+	return app
 }
 
 // start subscribes to the watcher every command running for the app at root
 // with the same watch set shares, starting it when none runs.
 func (w watchSet) start(ctx context.Context, env *Env, root string) (<-chan watch.Batch, error) {
-	if w.include == nil {
+	if w.empty() {
 		return nil, nil //nolint:nilnil // a nil channel is the feed of a part that does not watch, as stack.Feed documents
 	}
 
@@ -325,8 +334,8 @@ func (w watchSet) start(ctx context.Context, env *Env, root string) (<-chan watc
 	return changes, nil
 }
 
-func (c supervisedCommand) part() plannedPart {
-	return plannedPart{parts: []rundir.Part{rundir.Starting(c.name)}, run: c.runner()}
+func (c supervisedCommand) part(watching watchSet) plannedPart {
+	return plannedPart{parts: []rundir.Part{rundir.Starting(c.name)}, watching: watching, run: c.runner()}
 }
 
 func (c supervisedCommand) runner() partRunner {

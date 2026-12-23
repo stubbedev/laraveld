@@ -25,9 +25,13 @@ const (
 	// StartTimeout is how long a connection waits for a started part to
 	// accept on its internal port; a frontend dev server compiles slowly.
 	StartTimeout = 2 * time.Minute
-	// RetryEvery is how long a connection waits before it dials a started
-	// part's internal port again.
-	RetryEvery = 100 * time.Millisecond
+
+	// A connection dials a started part's internal port again after waiting
+	// retryShare of the time it has already waited, so it sees a part that
+	// starts fast at once and hardly dials one that starts slowly.
+	retryShare   = 20
+	retryFloor   = 5 * time.Millisecond
+	retryCeiling = 100 * time.Millisecond
 
 	network     = "tcp"
 	dialTimeout = time.Second
@@ -85,6 +89,12 @@ type Part struct {
 	// planned for an earlier start may have been taken since. An error ends
 	// the start as an error of Server.Run does.
 	Plan func(ctx context.Context) (Server, error)
+	// Watch starts watching the app's files for one start of the part, until
+	// ctx ends, and returns once no later change is missed; nil for a part
+	// that does not watch them. The part starts after it, so it never runs
+	// code changed behind its back, and nothing is watched while the part does
+	// not run. An error ends the start as an error of Server.Run does.
+	Watch func(ctx context.Context) (<-chan watch.Batch, error)
 }
 
 // Server is one start of a part.
@@ -145,7 +155,6 @@ type run struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	err      error
-	changes  chan watch.Batch
 	restarts chan stack.Restart
 	stopping bool
 	idled    bool
@@ -163,7 +172,7 @@ func (r *run) ended() bool {
 type activator struct {
 	part     Part
 	deps     Deps
-	feed     stack.Feed
+	restarts <-chan stack.Restart
 	accepted chan net.Conn
 	closed   chan error
 	conns    int
@@ -177,17 +186,17 @@ type activator struct {
 
 // Serve listens on part.Public until ctx ends. The first connection starts
 // the Server part.Plan returns, with a Feed of its own; every connection is
-// proxied to that Server's Address, dialled again every RetryEvery until it
-// accepts, its Run returns or StartTimeout passes. Once no connection has been
-// open for deps.Idle, Run's ctx is cancelled; connections arriving while it
-// stops wait and start it again. When Run returns by itself, the connections still
+// proxied to that Server's Address, dialled again until it accepts, its Run
+// returns or StartTimeout passes. Once no connection has been open for
+// deps.Idle, Run's ctx is cancelled; connections arriving while it stops wait
+// and start it again. When Run returns by itself, the connections still
 // waiting for it are closed, and the next one starts it again. While the part
-// does not run, change batches are dropped and restart requests answered at
-// once; while it runs, both are passed on. Serve returns once ctx has ended
-// and the part, the listener and every connection are closed; it returns an
-// error when it cannot listen, and the error of a run of the part that ctx
-// ended; a run that returned earlier is reported by its Idle event.
-func Serve(ctx context.Context, part Part, deps Deps, feed stack.Feed) error {
+// does not run, restart requests are answered at once; while it runs, they are
+// passed on. Serve returns once ctx has ended and the part, the listener and
+// every connection are closed; it returns an error when it cannot listen, and
+// the error of a run of the part that ctx ended; a run that returned earlier
+// is reported by its Idle event.
+func Serve(ctx context.Context, part Part, deps Deps, restarts <-chan stack.Restart) error {
 	listener, err := deps.Listen(ctx, part.Public)
 	if err != nil {
 		return fmt.Errorf("%s: %w", part.Name, err)
@@ -196,7 +205,7 @@ func Serve(ctx context.Context, part Part, deps Deps, feed stack.Feed) error {
 	act := &activator{
 		part:     part,
 		deps:     deps,
-		feed:     feed,
+		restarts: restarts,
 		accepted: make(chan net.Conn),
 		closed:   make(chan error),
 		conns:    0,
@@ -212,7 +221,7 @@ func Serve(ctx context.Context, part Part, deps Deps, feed stack.Feed) error {
 
 	accepting.Go(func() { act.accept(ctx, listener) })
 
-	act.relay(func(done <-chan struct{}) { drain(done, act.feed) })
+	act.relay(func(done <-chan struct{}) { drain(done, act.restarts) })
 	act.emit(act.event(Idle))
 	runErr := act.loop(ctx)
 
@@ -293,30 +302,42 @@ func (act *activator) start(ctx context.Context) {
 		cancel:   cancel,
 		done:     make(chan struct{}),
 		err:      planErr,
-		changes:  nil,
 		restarts: make(chan stack.Restart),
 		stopping: false,
 		idled:    false,
 	}
 
-	if act.feed.Changes != nil {
-		started.changes = make(chan watch.Batch)
-	}
-
 	if planErr != nil {
 		close(started.done)
 	} else {
-		inner := stack.Feed{Changes: started.changes, Restarts: started.restarts}
-
 		go func() {
 			defer close(started.done)
 
-			started.err = server.Run(runCtx, inner)
+			started.err = act.runServer(runCtx, server, started.restarts)
 		}()
 	}
 
 	act.run = started
-	act.relay(func(done <-chan struct{}) { forward(done, act.feed, started) })
+	act.relay(func(done <-chan struct{}) { forward(done, act.restarts, started.restarts) })
+}
+
+// runServer runs server until ctx ends, with the changes to its files from
+// before it starts.
+func (act *activator) runServer(ctx context.Context, server Server, restarts <-chan stack.Restart) error {
+	if act.part.Watch == nil {
+		return server.Run(ctx, stack.Feed{Changes: nil, Restarts: restarts})
+	}
+
+	changes, err := act.part.Watch(ctx)
+
+	switch {
+	case ctx.Err() != nil:
+		return nil //nolint:nilerr // a run that ctx ended did not fail
+	case err != nil:
+		return err
+	default:
+		return server.Run(ctx, stack.Feed{Changes: changes, Restarts: restarts})
+	}
 }
 
 func (act *activator) dispatch(ctx context.Context, conn net.Conn) {
@@ -370,7 +391,7 @@ func (act *activator) finished(ctx context.Context) {
 	ended := act.run
 	act.run = nil
 	act.disarm()
-	act.relay(func(done <-chan struct{}) { drain(done, act.feed) })
+	act.relay(func(done <-chan struct{}) { drain(done, act.restarts) })
 	ended.cancel()
 
 	event := act.event(Idle)
@@ -439,26 +460,14 @@ func (act *activator) relay(relay func(done <-chan struct{})) {
 	}
 }
 
-func forward(done <-chan struct{}, from stack.Feed, target *run) {
+func forward(done <-chan struct{}, from <-chan stack.Restart, target chan<- stack.Restart) {
 	for {
 		select {
 		case <-done:
 			return
-		case batch, ok := <-from.Changes:
-			if !ok {
-				from.Changes = nil
-
-				continue
-			}
-
+		case restart := <-from:
 			select {
-			case target.changes <- batch:
-			case <-done:
-				return
-			}
-		case restart := <-from.Restarts:
-			select {
-			case target.restarts <- restart:
+			case target <- restart:
 			case <-done:
 				close(restart.Done)
 
@@ -468,16 +477,12 @@ func forward(done <-chan struct{}, from stack.Feed, target *run) {
 	}
 }
 
-func drain(done <-chan struct{}, from stack.Feed) {
+func drain(done <-chan struct{}, from <-chan stack.Restart) {
 	for {
 		select {
 		case <-done:
 			return
-		case _, ok := <-from.Changes:
-			if !ok {
-				from.Changes = nil
-			}
-		case restart := <-from.Restarts:
+		case restart := <-from:
 			close(restart.Done)
 		}
 	}
@@ -529,7 +534,7 @@ func (act *activator) proxy(ctx context.Context, client net.Conn, target *run) e
 }
 
 func (act *activator) connect(ctx context.Context, target *run) (net.Conn, error) {
-	deadline := act.deps.Clock.Now().Add(act.deps.StartTimeout)
+	since := act.deps.Clock.Now()
 
 	for {
 		if target.ended() {
@@ -541,11 +546,12 @@ func (act *activator) connect(ctx context.Context, target *run) (net.Conn, error
 			return conn, nil
 		}
 
-		if !act.deps.Clock.Now().Before(deadline) {
+		waited := act.deps.Clock.Now().Sub(since)
+		if waited >= act.deps.StartTimeout {
 			return nil, fmt.Errorf("%s %w after %v: %w", target.address, errNoAccept, act.deps.StartTimeout, err)
 		}
 
-		fire, stop := act.deps.Clock.Timer(RetryEvery)
+		fire, stop := act.deps.Clock.Timer(retryAfter(waited))
 
 		select {
 		case <-fire:
@@ -557,6 +563,10 @@ func (act *activator) connect(ctx context.Context, target *run) (net.Conn, error
 			return nil, fmt.Errorf("%s: %w", act.part.Name, ctx.Err())
 		}
 	}
+}
+
+func retryAfter(waited time.Duration) time.Duration {
+	return min(max(waited/retryShare, retryFloor), retryCeiling)
 }
 
 type writeCloser interface {

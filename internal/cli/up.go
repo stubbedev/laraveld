@@ -305,6 +305,7 @@ func runStack(ctx context.Context, env *Env, app loadedApp, dev *devSession, run
 	for i, unit := range run.units {
 		units[i] = stack.Unit{
 			Parts: unit.parts,
+			Watch: !unit.watching.empty(),
 			Run:   func(ctx context.Context, feed stack.Feed) error { return unit.run(ctx, outputOf, feed) },
 		}
 	}
@@ -314,7 +315,7 @@ func runStack(ctx context.Context, env *Env, app loadedApp, dev *devSession, run
 
 	var changes <-chan watch.Batch
 
-	if slices.ContainsFunc(parts, func(part stack.Part) bool { return part.Watch }) {
+	if slices.ContainsFunc(units, func(unit stack.Unit) bool { return unit.Watch }) {
 		var err error
 
 		changes, err = app.watching().start(ctx, env, app.root)

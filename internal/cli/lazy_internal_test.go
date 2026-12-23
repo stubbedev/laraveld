@@ -64,7 +64,7 @@ func TestHelperEchoServer(t *testing.T) {
 	}
 }
 
-func lazyApp(t *testing.T) (fakeApp, int) {
+func lazyApp(t *testing.T, settings string) (fakeApp, int) {
 	t.Helper()
 
 	app := stackApp(t, plainLockJSON)
@@ -76,7 +76,7 @@ func lazyApp(t *testing.T) (fakeApp, int) {
 	}
 
 	app.touch(t, devconfig.FileName, "idle: 1s\nprocesses:\n  "+lazyName+":\n    run: "+string(command)+
-		"\n    port: "+strconv.Itoa(port)+"\n    lazy: true\n    env:\n      "+echoServerEnv+": \"{port}\"\n")
+		"\n    port: "+strconv.Itoa(port)+"\n    lazy: true\n"+settings+"    env:\n      "+echoServerEnv+": \"{port}\"\n")
 
 	return app, port
 }
@@ -132,7 +132,7 @@ func requireIdle(t *testing.T, app fakeApp, port int) {
 func TestUpStartsALazyProcessOnTheFirstConnection(t *testing.T) {
 	t.Parallel()
 
-	app, port := lazyApp(t)
+	app, port := lazyApp(t, "")
 	live := app.up(t, jsonArg, "--"+onlyFlag, lazyName)
 
 	requireEvent(t, live, supervise.Kind(lazy.Idle))
@@ -165,7 +165,7 @@ func TestUpStartsALazyProcessOnTheFirstConnection(t *testing.T) {
 func TestUpStartsALazyProcessWhoseLastPortWasTakenWhileIdle(t *testing.T) {
 	t.Parallel()
 
-	app, port := lazyApp(t)
+	app, port := lazyApp(t, "")
 	live := app.up(t, jsonArg, "--"+onlyFlag, lazyName)
 
 	requireEvent(t, live, supervise.Kind(lazy.Idle))
@@ -190,6 +190,27 @@ func TestUpStartsALazyProcessWhoseLastPortWasTakenWhileIdle(t *testing.T) {
 	echoThrough(t, port)
 	requireEvent(t, live, supervise.Kind(lazy.Waking))
 	requireEvent(t, live, supervise.Started)
+}
+
+func TestUpRestartsARunningLazyProcessOnAChange(t *testing.T) {
+	t.Parallel()
+
+	app, port := lazyApp(t, "    watch: true\n")
+	live := app.up(t, jsonArg, "--"+onlyFlag, lazyName)
+
+	requireEvent(t, live, supervise.Kind(lazy.Idle))
+
+	conn, err := lazy.Dial(t.Context(), net.JoinHostPort(serve.DefaultHost, strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = conn.Close() })
+
+	requireEvent(t, live, supervise.Kind(lazy.Waking))
+	requireEvent(t, live, supervise.Started)
+	app.touch(t, "app/Changed.php", "<?php")
+	requireEvent(t, live, supervise.Restarted)
 }
 
 func TestProcessPortReadsItsEnvKeyWithPortAsTheDefault(t *testing.T) {

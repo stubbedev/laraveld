@@ -120,6 +120,13 @@ func (a loadedApp) watching() watchSet {
 	return watchSet{include: a.include, exclude: a.cfg.Watch.Exclude}
 }
 
+// unwatched is a without files to watch.
+func (a loadedApp) unwatched() loadedApp {
+	a.include = nil
+
+	return a
+}
+
 func (a loadedApp) queueConfig() (devconfig.Queue, error) {
 	cfg, _, err := a.groups.Config()
 	if err != nil {

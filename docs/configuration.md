@@ -75,7 +75,7 @@ same one, a start after idling picks another) and every connection is proxied to
 HTTP/2 pass through untouched. A connection waits up to 2m for the server to
 accept. Once no connection has been open for `idle` (default `10m`), the server
 is stopped and the part is `idle` again; the next connection starts it. While
-a part is idle, file changes are ignored and `restart` answers at once. Lazy
+a part is idle, laraveld watches no files for it and `restart` answers at once. Lazy
 is off by default.
 
 ```yaml

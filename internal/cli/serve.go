@@ -63,7 +63,9 @@ type servePlan struct {
 	options serve.Options
 	command supervisedCommand
 	specAt  func(serve.Options) procgroup.Spec
-	listen  func(rundir.Part) listening
+	// watching is what serve.reload runs on when no server does.
+	watching watchSet
+	listen   func(rundir.Part) listening
 }
 
 func newServeCmd(env *Env) *cobra.Command {
@@ -132,7 +134,7 @@ func (f *serveFlags) run(cmd *cobra.Command, env *Env, extra []string) error {
 		return err
 	}
 
-	plan, err := planServe(env, app, f.request(cmd.Flags(), app.cfg.Serve, extra))
+	plan, err := planServe(env, f.noWatch.of(app), f.request(cmd.Flags(), app.cfg.Serve, extra))
 	if err != nil {
 		return flagError(cmd, err, map[string]string{
 			devconfig.PointerWorkers: workersFlag, devconfig.PointerServer: serverFlag,
@@ -147,7 +149,7 @@ func (f *serveFlags) run(cmd *cobra.Command, env *Env, extra []string) error {
 	return runPart(
 		cmd.Context(),
 		env,
-		partRun{root: app.root, command: serveName, watching: f.noWatch.of(app), part: plan.part()},
+		partRun{root: app.root, command: serveName, part: plan.part()},
 	)
 }
 
@@ -247,8 +249,9 @@ func planServe(env *Env, app loadedApp, req serveRequest) (servePlan, error) {
 			grace:    defaultGrace,
 			starter:  managerStarter(env, app.root, profile),
 		},
-		specAt: specAt,
-		listen: func(state rundir.Part) listening { return env.listening(app, state, req.settings.Lazy) },
+		specAt:   specAt,
+		watching: app.watching(),
+		listen:   func(state rundir.Part) listening { return env.listening(app, state, req.settings.Lazy) },
 	}, nil
 }
 
@@ -331,7 +334,8 @@ func (p servePlan) part() plannedPart {
 
 	if !p.profile.Managed() {
 		return plannedPart{
-			parts: []rundir.Part{state},
+			parts:    []rundir.Part{state},
+			watching: p.watching,
 			run: func(ctx context.Context, outputs partOutputs, feed stack.Feed) error {
 				return p.reloadOnChange(ctx, outputs(serveName), feed)
 			},

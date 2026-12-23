@@ -66,10 +66,7 @@ func (r *recorder) expectDown(t *testing.T, name string) {
 }
 
 func unit(name string, watching bool, run Runner) Unit {
-	part := builtIn(name, Process)
-	part.Watch = watching
-
-	return Unit{Parts: []Part{part}, Run: run}
+	return Unit{Parts: []Part{builtIn(name, Process)}, Watch: watching, Run: run}
 }
 
 func crashing(name string, runs chan<- string) Runner {

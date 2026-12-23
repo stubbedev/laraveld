@@ -60,8 +60,6 @@ type Part struct {
 	// Name identifies the part in output and in --only and --except.
 	Name string
 	Kind Kind
-	// Watch says whether the part reacts to the app's file changes.
-	Watch bool
 	// Group is the queue group of a Queue part.
 	Group string
 	// Process is the command of a Process part.
@@ -216,7 +214,7 @@ func queueParts(project *laravel.Project, groups queue.DetectedGroups) ([]Part, 
 }
 
 func builtIn(name string, kind Kind) Part {
-	return Part{Name: name, Kind: kind, Watch: true, Group: "", Process: noProcess(), WS: noWS()}
+	return Part{Name: name, Kind: kind, Group: "", Process: noProcess(), WS: noWS()}
 }
 
 func noProcess() devconfig.Process {
@@ -230,7 +228,7 @@ func noWS() ws.Choice {
 }
 
 func processPart(name string, process devconfig.Process) Part {
-	return Part{Name: name, Kind: Process, Watch: process.Watch, Group: "", Process: process, WS: noWS()}
+	return Part{Name: name, Kind: Process, Group: "", Process: process, WS: noWS()}
 }
 
 func websockets(project *laravel.Project, cfg devconfig.WS) (ws.Choice, bool, error) {
