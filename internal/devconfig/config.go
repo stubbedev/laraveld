@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
+	"github.com/stubbedev/laraveld/internal/typeschema"
 	"github.com/stubbedev/laraveld/internal/watch"
 )
 
@@ -234,9 +235,9 @@ func (s Serve) Validate() error {
 		return err
 	}
 
-	doc, err := jsonValue(s)
+	doc, err := typeschema.Value(s)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the serve settings: %w", err)
 	}
 
 	src := source{file: "", positions: nil}

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stubbedev/laraveld/internal/typeschema"
 )
 
 const (
@@ -152,9 +154,9 @@ func (g Group) Validate() error {
 		return err
 	}
 
-	doc, err := jsonValue(g)
+	doc, err := typeschema.Value(g)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the queue group: %w", err)
 	}
 
 	unread := source{file: "", positions: nil}

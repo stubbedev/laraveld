@@ -3,15 +3,13 @@ package devconfig
 import (
 	"encoding/json"
 	"fmt"
-	"iter"
 	"reflect"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"github.com/stubbedev/laraveld/internal/typeschema"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -32,14 +30,6 @@ const (
 	formatCommand     = version.Name + "-command"
 	formatDuration    = "go-duration"
 	formatSeconds     = "go-duration-seconds"
-	jsonTypeString    = "string"
-	jsonTypeInteger   = "integer"
-	jsonTypeArray     = "array"
-	jsonTypeNull      = "null"
-	jsonTag           = "json"
-	minimumTag        = keywordMinimum
-	keywordMinimum    = "minimum"
-	keywordMaximum    = "maximum"
 	keywordType       = "type"
 	keywordEnum       = "enum"
 	keywordMinItems   = "minItems"
@@ -87,7 +77,7 @@ func compileSchema() (*compiledSchema, error) {
 	resolved := map[*jsonschema.Schema]*jsonschema.Resolved{}
 
 	for _, tree := range []*jsonschema.Schema{root, group} {
-		for node := range walkSchema(tree) {
+		for node := range typeschema.Walk(tree) {
 			resolved[node], err = node.Resolve(nil)
 			if err != nil {
 				return nil, fmt.Errorf("resolve laraveld.yaml schema: %w", err)
@@ -113,7 +103,7 @@ func rootSchema(types map[reflect.Type]*jsonschema.Schema) (*jsonschema.Schema, 
 	root.ID = SchemaURL
 	root.Title = schemaTitle
 	root.Description = schemaDescription
-	schemaProperty := stringSchema()
+	schemaProperty := typeschema.String()
 	schemaProperty.Description = "The schema of this file."
 	root.Properties[schemaKey] = schemaProperty
 	root.PropertyOrder = slices.Insert(root.PropertyOrder, 0, schemaKey)
@@ -122,18 +112,9 @@ func rootSchema(types map[reflect.Type]*jsonschema.Schema) (*jsonschema.Schema, 
 }
 
 func generate[T any](types map[reflect.Type]*jsonschema.Schema, defaults T) (*jsonschema.Schema, error) {
-	schema, err := jsonschema.For[T](&jsonschema.ForOptions{IgnoreInvalidTypes: false, TypeSchemas: types})
+	schema, err := typeschema.For[T](types)
 	if err != nil {
-		return nil, fmt.Errorf("infer: %w", err)
-	}
-
-	for node := range walkSchema(schema) {
-		forbidNull(node)
-	}
-
-	err = applyMinimums(schema, reflect.TypeFor[T]())
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("derive the schema: %w", err)
 	}
 
 	err = applyDefaults(schema, defaults)
@@ -144,97 +125,32 @@ func generate[T any](types map[reflect.Type]*jsonschema.Schema, defaults T) (*js
 	return schema, nil
 }
 
-func forbidNull(schema *jsonschema.Schema) {
-	if !slices.Contains(schema.Types, jsonTypeNull) {
-		return
-	}
-
-	schema.Types = slices.DeleteFunc(schema.Types, func(name string) bool { return name == jsonTypeNull })
-	if len(schema.Types) == 1 {
-		schema.Type, schema.Types = schema.Types[0], nil
-	}
-}
-
-func applyMinimums(schema *jsonschema.Schema, fields reflect.Type) error {
-	for _, field := range reflect.VisibleFields(fields) {
-		property, found := schema.Properties[jsonName(field)]
-		if !found {
-			continue
-		}
-
-		if field.Type.Kind() == reflect.Struct {
-			err := applyMinimums(property, field.Type)
-			if err != nil {
-				return err
-			}
-		}
-
-		tag, tagged := field.Tag.Lookup(minimumTag)
-		if !tagged {
-			continue
-		}
-
-		minimum, err := strconv.ParseFloat(tag, 64)
-		if err != nil {
-			return fmt.Errorf("%s.%s: %s tag: %w", fields, field.Name, minimumTag, err)
-		}
-
-		property.Minimum = &minimum
-	}
-
-	return nil
-}
-
-func jsonName(field reflect.StructField) string {
-	name, _, _ := strings.Cut(field.Tag.Get(jsonTag), ",")
-
-	return name
-}
-
 func leafSchemas() map[reflect.Type]*jsonschema.Schema {
-	duration := stringSchema()
+	duration := typeschema.String()
 	duration.Format = formatDuration
 
-	seconds := stringSchema()
+	seconds := typeschema.String()
 	seconds.Format = formatSeconds
 
 	command := new(jsonschema.Schema)
-	command.Types = []string{jsonTypeString, jsonTypeArray}
+	command.Types = []string{typeschema.TypeString, typeschema.TypeArray}
 	command.Format = formatCommand
-	command.Items = stringSchema()
+	command.Items = typeschema.String()
 	command.MinItems = new(commandMinItems)
 
 	port := new(jsonschema.Schema)
-	port.Type = jsonTypeInteger
+	port.Type = typeschema.TypeInteger
 	port.Minimum = new(float64(1))
 	port.Maximum = new(float64(MaxPort))
 
 	return map[reflect.Type]*jsonschema.Schema{
-		reflect.TypeFor[Server]():   enumSchema(Servers()),
-		reflect.TypeFor[OnChange](): enumSchema(OnChanges()),
+		reflect.TypeFor[Server]():   typeschema.Enum(Servers()),
+		reflect.TypeFor[OnChange](): typeschema.Enum(OnChanges()),
 		reflect.TypeFor[Duration](): duration,
 		reflect.TypeFor[Seconds]():  seconds,
 		reflect.TypeFor[Command]():  command,
 		reflect.TypeFor[Port]():     port,
 	}
-}
-
-func stringSchema() *jsonschema.Schema {
-	schema := new(jsonschema.Schema)
-	schema.Type = jsonTypeString
-
-	return schema
-}
-
-func enumSchema[T ~string](values []T) *jsonschema.Schema {
-	schema := stringSchema()
-
-	schema.Enum = make([]any, len(values))
-	for i, value := range values {
-		schema.Enum[i] = string(value)
-	}
-
-	return schema
 }
 
 func stringFormats() map[string]func(string) error {
@@ -258,28 +174,12 @@ func stringFormats() map[string]func(string) error {
 }
 
 func applyDefaults(schema *jsonschema.Schema, defaults any) error {
-	value, err := jsonValue(defaults)
+	value, err := typeschema.Value(defaults)
 	if err != nil {
 		return fmt.Errorf("defaults: %w", err)
 	}
 
 	return annotateDefaults(schema, value)
-}
-
-func jsonValue(typed any) (any, error) {
-	raw, err := json.Marshal(typed)
-	if err != nil {
-		return nil, fmt.Errorf("encode %T: %w", typed, err)
-	}
-
-	var value any
-
-	err = json.Unmarshal(raw, &value)
-	if err != nil {
-		return nil, fmt.Errorf("decode %T: %w", typed, err)
-	}
-
-	return value, nil
 }
 
 func annotateDefaults(schema *jsonschema.Schema, defaults any) error {
@@ -320,31 +220,5 @@ func annotateDefault(property *jsonschema.Schema, value any) error {
 		property.Default = raw
 
 		return nil
-	}
-}
-
-func walkSchema(root *jsonschema.Schema) iter.Seq[*jsonschema.Schema] {
-	return func(yield func(*jsonschema.Schema) bool) {
-		var visit func(*jsonschema.Schema) bool
-
-		visit = func(node *jsonschema.Schema) bool {
-			if node == nil {
-				return true
-			}
-
-			if !yield(node) {
-				return false
-			}
-
-			for _, property := range node.Properties {
-				if !visit(property) {
-					return false
-				}
-			}
-
-			return visit(node.AdditionalProperties) && visit(node.Items)
-		}
-
-		visit(root)
 	}
 }

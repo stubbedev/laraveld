@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"github.com/stubbedev/laraveld/internal/typeschema"
 	"github.com/stubbedev/laraveld/version"
 )
 
@@ -304,9 +305,9 @@ func reword(schema *jsonschema.Schema, value any, err error) error {
 	switch keyword {
 	case keywordType:
 		return fmt.Errorf("%w: got %s, want %s", errWrongType, describeValue(value), wantedTypes(schema))
-	case keywordMinimum:
+	case typeschema.KeywordMinimum:
 		return fmt.Errorf("%v %w %s", value, errBelowMinimum, strconv.FormatFloat(*schema.Minimum, 'f', -1, 64))
-	case keywordMaximum:
+	case typeschema.KeywordMaximum:
 		return fmt.Errorf("%v %w %s", value, errAboveMaximum, strconv.FormatFloat(*schema.Maximum, 'f', -1, 64))
 	case keywordEnum:
 		return fmt.Errorf("%w %q; valid values: %s", errUnknownValue, value, enumValues(schema))
@@ -325,7 +326,7 @@ func reword(schema *jsonschema.Schema, value any, err error) error {
 func describeValue(value any) string {
 	switch typed := value.(type) {
 	case nil:
-		return jsonTypeNull
+		return typeschema.TypeNull
 	case string:
 		return "the string " + strconv.Quote(typed)
 	case map[string]any:

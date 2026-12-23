@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/stubbedev/laraveld/internal/typeschema"
 )
 
 const (
@@ -68,7 +70,7 @@ func GroupSettings(g *Group) []GroupSetting {
 	settings := make([]GroupSetting, len(fields))
 	for i, field := range fields {
 		settings[i] = GroupSetting{
-			Key:             jsonName(field),
+			Key:             typeschema.FieldName(field),
 			Description:     field.Tag.Get(descriptionTag),
 			AutoscalingOnly: field.Tag.Get(readerTag) == autoscalingOnly,
 			Value:           settingValue(group.FieldByIndex(field.Index).Addr().Interface()),
