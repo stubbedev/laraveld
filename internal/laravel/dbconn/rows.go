@@ -202,3 +202,10 @@ func (r Record) MarshalJSON() ([]byte, error) {
 
 	return out.Bytes(), nil
 }
+
+// Integer is the value of an integer column as a driver returned it.
+func Integer(value any) int64 {
+	number, _ := strconv.ParseInt(fmt.Sprint(value), 10, 64)
+
+	return number
+}

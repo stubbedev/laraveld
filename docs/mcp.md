@@ -90,7 +90,7 @@ All tools are exposed up front. Works on any Laravel app:
 - `app_info`: PHP and Laravel versions, env, and the installed version of each composer package the app requires (`transitive=true` for every installed one).
 - `doctor`: health check: missing `.env` / `APP_KEY`, stale config, route and event caches (which silently ignore source and `.env` edits), DB connectivity, vulnerable composer packages (`composer audit`), jobs pending while no `laraveld` worker group runs, and `laraveld.yaml` with its overlays (`env` selects `laraveld.<env>.yaml`, as for the other tools). Set `audit=false` to skip the network call.
 - `profile`: per-request profiling: total time, query breakdown, slowest queries, and **N+1 detection** (statements that ran 2+ times after normalizing bound values). Queries that can't be parsed are grouped by their exact text and counted under `unnormalized`. Reads from **Telescope** (`telescope_entries`, grouped by request), or the **Clockwork** (`storage/clockwork`) / **Debugbar** (`storage/debugbar`) storage files when present. Auto-detects the source; no app boot.
-- `state`: live backend state. `kind=cache` reads a cache entry (value and TTL) or, without a `key`, store stats and sample keys; `kind=queue` reports the connection's driver and `scaling` (`autoscaled`, `fixed` or `none`), for an autoscaled one each queue's pending, reserved and delayed jobs and a sample of waiting jobs, for a failover connection each of its `connections`, and recent failed jobs, with decoded payloads. Backends: database, **redis** (built-in client, no dependency), file. Honors `env=testing`.
+- `state`: live backend state. `kind=cache` reads a cache entry (value and TTL) or, without a `key`, store stats and its keys; `kind=queue` reports the connection's driver and `scaling` (`autoscaled`, `fixed` or `none`), for an autoscaled one each queue's pending, reserved and delayed jobs and its waiting jobs (for beanstalkd the first of each queue, all it shows without taking them), for a failover connection each of its `connections`, and the latest failed jobs; `kind=failed` lists all failed jobs, latest first. Payloads are decoded. Backends: database, **redis** (built-in client, no dependency), file. Honors `env=testing`.
 - `db_connections`: every configured connection (from `config/database.php`).
 - `db_schema`: list tables, or describe one table's columns, indexes and foreign keys (honors the table prefix). An unknown table fails with the names that resemble it.
 - `db_query`: **read-only** SQL (SELECT, SHOW, EXPLAIN, DESCRIBE, WITH, PRAGMA only). Returns the first 200 rows unless `limit` says otherwise.
@@ -130,10 +130,16 @@ the other arguments may not.
 - `db_query`: runs the query again and skips the rows already shown. That needs
   a unique `ORDER BY` to be reliable; on a large table, continue with
   `WHERE id > <last id>` instead.
+- `state`: further cache keys, waiting jobs or, with `kind=failed`, older
+  failed jobs. Redis lists have no stable position: jobs taken off a queue
+  between two pages shift the next one, and a key may appear twice. The first
+  page of a failover connection has no further ones; name one of its
+  connections.
+- `docs_search`: searches again and continues after the last line shown. The
+  search itself stops at `token_limit`; raise it for more.
 
 An answer never exceeds 200 kB: a page that would ends at the last row that
-fits, and its cursor continues from there. The samples of `state` and the
-results of `docs_search` have no further pages.
+fits, and its cursor continues from there.
 
 ### How config and models are read
 

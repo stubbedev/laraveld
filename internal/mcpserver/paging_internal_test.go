@@ -3,7 +3,10 @@ package mcpserver
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +14,10 @@ import (
 	"testing"
 
 	"github.com/stubbedev/laraveld/internal/devconfig"
+	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
+	"github.com/stubbedev/laraveld/internal/resp/resptest"
+	"github.com/stubbedev/laraveld/internal/serve"
 )
 
 // pages calls tool with args until an answer has no next_cursor, and returns
@@ -59,6 +65,18 @@ func (c toolClient) pages(
 // argLimit is the argument that sizes a page.
 const argLimit = "limit"
 
+// The arguments of state.
+const (
+	argKind  = "kind"
+	argQueue = "queue"
+)
+
+// The pages of five rows, two on each, in order and in reverse.
+const (
+	rowsUp   = "01|23|4"
+	rowsDown = "43|21|0"
+)
+
 // rowNumbers are the N of each rowN in answer, a digit each.
 func rowNumbers(answer string) []string {
 	var found []string
@@ -72,7 +90,7 @@ func rowNumbers(answer string) []string {
 	return found
 }
 
-// numbers are the rows each page shows, as "43|21|0".
+// numbers are the rows each page shows, as rowsDown.
 func numbers(pages [][]string) string {
 	shown := make([]string, len(pages))
 	for i, page := range pages {
@@ -98,10 +116,10 @@ SELECT 'u', 'row' || i, 'request', '{}', '2026-03-04 05:00:00' FROM n`,
 		want string
 	}{
 		toolDBQuery: {
-			args: map[string]any{"query": "SELECT batch_id FROM telescope_entries ORDER BY sequence"}, want: "01|23|4",
+			args: map[string]any{"query": "SELECT batch_id FROM telescope_entries ORDER BY sequence"}, want: rowsUp,
 		},
-		toolTelescope: {args: map[string]any{}, want: "43|21|0"},
-		"profile":     {args: map[string]any{}, want: "43|21|0"},
+		toolTelescope: {args: map[string]any{}, want: rowsDown},
+		"profile":     {args: map[string]any{}, want: rowsDown},
 	} {
 		test.args[argLimit] = 2
 
@@ -196,5 +214,111 @@ func TestLogPagesGoPastWhatOnePageReads(t *testing.T) {
 		if got := numbers([][]string{slices.Concat(pages...)}); got != "10" || len(pages) < 3 {
 			t.Errorf("%s log pages show rows %v, want both with empty pages between", source, pages)
 		}
+	}
+}
+
+// stateApp is an app with five cache keys and waiting jobs in a database and in
+// redis, and with five failed jobs.
+func stateApp(t *testing.T) laraveltest.Files {
+	t.Helper()
+
+	srv := resptest.Start(t)
+	for i := range 5 {
+		srv.Set(fmt.Sprintf("row%d", i), "")
+	}
+
+	srv.RPush("queues:a", `"row0"`, `"row1"`, `"row2"`)
+	srv.RPush("queues:c", `"row3"`, `"row4"`)
+
+	const fiveRows = `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4) `
+
+	files := databaseApp(t,
+		`CREATE TABLE cache (key varchar primary key, value text, expiration integer)`,
+		`INSERT INTO cache `+fiveRows+`SELECT 'row' || i, '', 0 FROM n`,
+		`CREATE TABLE jobs (id integer primary key, queue varchar, payload text, attempts integer, `+
+			`reserved_at integer, available_at integer, created_at integer)`,
+		`INSERT INTO jobs (queue, payload, attempts, available_at, created_at) `+
+			fiveRows+`SELECT CASE WHEN i % 2 THEN 'c' ELSE 'a' END, '"row' || i || '"', 0, 0, 0 FROM n`,
+		`INSERT INTO jobs (queue, payload, attempts, reserved_at, available_at, created_at) `+
+			`VALUES ('a', '"row9"', 1, 1, 0, 0)`,
+		`CREATE TABLE failed_jobs (id integer primary key, payload text)`,
+		`INSERT INTO failed_jobs (payload) `+fiveRows+`SELECT '"row' || i || '"' FROM n`,
+	)
+	files["config/cache.php"] = `<?php return ['prefix' => '', 'stores' => [
+    'database' => ['driver' => 'database', 'table' => 'cache'],
+    'redis' => ['driver' => 'redis', 'connection' => 'default'],
+]];`
+	files["config/queue.php"] = `<?php return ['connections' => [
+    'database' => ['driver' => 'database', 'table' => 'jobs'],
+    'redis' => ['driver' => 'redis', 'connection' => 'default'],
+], 'failed' => ['driver' => 'database', 'table' => 'failed_jobs']];`
+	files[laravel.DotEnv] = "REDIS_HOST=" + serve.DefaultHost + "\nREDIS_PORT=" + srv.Port() + "\nREDIS_PREFIX=\n"
+
+	return files
+}
+
+func TestStatePagesHoldEveryKeyAndJobOnce(t *testing.T) {
+	t.Parallel()
+
+	client := newToolClient(t, stateApp(t))
+	waiting := func(answer string) []string {
+		_, after, _ := strings.Cut(answer, "\nsample")
+
+		return rowNumbers(after)
+	}
+
+	for name, test := range map[string]struct {
+		args map[string]any
+		rows func(answer string) []string
+		want string
+	}{
+		"database cache": {
+			args: map[string]any{argKind: "cache", "store": "database"}, rows: rowNumbers, want: rowsUp,
+		},
+		"database queue": {
+			args: map[string]any{argKind: argQueue, "connection": "database", argQueue: "c,b,a"},
+			rows: waiting, want: "02|41|3",
+		},
+		"redis queue": {
+			args: map[string]any{argKind: argQueue, "connection": "redis", argQueue: "a,b,c"},
+			rows: waiting, want: rowsUp,
+		},
+		"failed jobs": {args: map[string]any{argKind: "failed"}, rows: rowNumbers, want: rowsDown},
+	} {
+		test.args[argLimit] = 2
+
+		if got := numbers(client.pages(t, "state", test.args, test.rows)); got != test.want {
+			t.Errorf("%s: pages show rows %s, want %s", name, got, test.want)
+		}
+	}
+
+	keys := client.pages(t, "state", map[string]any{argKind: "cache", "store": "redis", argLimit: 2}, rowNumbers)
+	if got := numbers([][]string{slices.Sorted(slices.Values(slices.Concat(keys...)))}); got != "01234" {
+		t.Errorf("redis cache: pages show rows %v, want each of 01234 once", keys)
+	}
+}
+
+func TestDocsPagesHoldEveryLineOnce(t *testing.T) {
+	t.Parallel()
+
+	const lines = 6000
+
+	var text strings.Builder
+	for i := range lines {
+		fmt.Fprintf(&text, "line %d %s\n", i, strings.Repeat("x", 90))
+	}
+
+	docs := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(writer, text.String())
+	}))
+	t.Cleanup(docs.Close)
+
+	client := newToolClientIn(t, laraveltest.Files{}, map[string]string{"LARAVELD_DOCS_URL": docs.URL})
+	pages := client.pages(t, "docs_search", map[string]any{"query": "jobs"}, func(answer string) []string {
+		return strings.FieldsFunc(answer, func(r rune) bool { return r == '\n' })
+	})
+
+	if got := strings.Join(slices.Concat(pages...), "\n") + "\n"; len(pages) < 2 || got != text.String() {
+		t.Errorf("%d pages hold %d bytes, want the %d bytes the docs answered with", len(pages), len(got), text.Len())
 	}
 }

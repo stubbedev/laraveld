@@ -328,7 +328,7 @@ func telescopeRequestProfiles(
 	for idx, row := range reqRows.Values {
 		batch := batches[idx]
 		content := loosejson.Map(loosejson.Decode(fmt.Sprint(row[1])))
-		reqs = append(reqs, profiled{at: sequenceOf(row[2]), req: profileReq{
+		reqs = append(reqs, profiled{at: dbconn.Integer(row[2]), req: profileReq{
 			Source:     sourceTelescope,
 			ID:         batch,
 			Method:     laravel.PHPString(content["method"]),

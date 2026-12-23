@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -158,7 +157,7 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 
 	return mcptool.Paged(args.Paging, mcptool.Page[telescopeEntry]{
 		Rows: shown, More: len(shown) < len(entries),
-		After: func(count int) any { return sequenceOf(res.Values[count-1][sequenceColumn]) },
+		After: func(count int) any { return dbconn.Integer(res.Values[count-1][sequenceColumn]) },
 		Answer: func(rows []telescopeEntry) mcptool.Result {
 			return mcptool.Data(rows).WithNote("Nested and long content is shortened; pass `id` for an entry's all.")
 		},
@@ -167,13 +166,6 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 
 // newestSequence is the position of a list that starts at the newest entry.
 const newestSequence int64 = 0
-
-// sequenceOf is the value of a sequence column as the driver returned it.
-func sequenceOf(value any) int64 {
-	sequence, _ := strconv.ParseInt(fmt.Sprint(value), 10, 64)
-
-	return sequence
-}
 
 // maxOutlined is how much of a text an outline keeps.
 const maxOutlined = 500

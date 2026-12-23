@@ -27,11 +27,11 @@ import (
 	"github.com/stubbedev/laraveld/internal/workspace/workspacetest"
 )
 
-// decodeState reads what the tool answers with as a client does.
-func decodeState(t *testing.T, answer map[string]any, out any) {
+// decodeState reads the page list answers with as a client does.
+func decodeState(t *testing.T, list listing, out any) {
 	t.Helper()
 
-	raw, err := json.Marshal(answer)
+	raw, err := json.Marshal(list.showing(list.rows))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +44,8 @@ func decodeState(t *testing.T, answer map[string]any, out any) {
 
 func queueArgs(connection, queues string) stateArgs {
 	args := stateArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(),
-		Kind: kindQueue, Key: "", Store: "", Connection: connection, Queue: queues,
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Paging: mcptool.FirstPage(),
+		Kind: kindQueue, Key: "", Store: "", Connection: connection, Queue: queues, Limit: stateListed,
 	}
 
 	return args
@@ -53,8 +53,8 @@ func queueArgs(connection, queues string) stateArgs {
 
 func cacheArgs(store, key string) stateArgs {
 	return stateArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(),
-		Kind: kindCache, Key: key, Store: store, Connection: "", Queue: "",
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Paging: mcptool.FirstPage(),
+		Kind: kindCache, Key: key, Store: store, Connection: "", Queue: "", Limit: stateListed,
 	}
 }
 
@@ -81,7 +81,10 @@ func TestStateQueueCountsDelayedRedisJobsDueByTheClockAsPending(t *testing.T) {
 
 	proj := laraveltest.New(t, dir, laravel.Options{EnvName: "", PHP: nil, Cache: nil, ProcessEnv: nil})
 
-	answer := stateQueue(t.Context(), queueReader{proj: proj, now: now}, queueArgs(string(queue.DriverRedis), ""))
+	answer, err := stateQueue(t.Context(), queueReader{proj: proj, now: now}, queueArgs(string(queue.DriverRedis), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var out struct {
 		Queues []queue.Depth `json:"queues"`
@@ -93,7 +96,7 @@ func TestStateQueueCountsDelayedRedisJobsDueByTheClockAsPending(t *testing.T) {
 	if len(out.Queues) != 1 || out.Queues[0].Queue != want.Queue || out.Queues[0].Pending != want.Pending ||
 		out.Queues[0].Reserved != want.Reserved || out.Queues[0].Delayed != want.Delayed ||
 		!out.Queues[0].NextDue.Equal(want.NextDue) {
-		t.Errorf("queues = %+v, want [%+v]\n%s", out.Queues, want, answer)
+		t.Errorf("queues = %+v, want [%+v]\n%v", out.Queues, want, answer.answer)
 	}
 }
 
@@ -169,11 +172,14 @@ type stateQueueResult struct {
 func runStateQueue(t *testing.T, proj *laravel.Project, connection string) stateQueueResult {
 	t.Helper()
 
-	answer := stateQueue(
+	answer, err := stateQueue(
 		t.Context(),
 		queueReader{proj: proj, now: workspacetest.Now()},
 		queueArgs(connection, testOtherQueue+","+testDefaultQueue),
 	)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var out stateQueueResult
 
@@ -227,7 +233,10 @@ func TestStateQueueReportsEachConnectionOfAFailoverConnection(t *testing.T) {
 			path + `']], 'redis' => ['default' => ['host' => '` + serve.DefaultHost + `', 'port' => '` + srv.Port() + `']]];`,
 	})
 
-	answer := stateQueue(t.Context(), queueReader{proj: proj, now: workspacetest.Now()}, queueArgs("failover", ""))
+	answer, err := stateQueue(t.Context(), queueReader{proj: proj, now: workspacetest.Now()}, queueArgs("failover", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var out struct {
 		Driver      queue.Driver       `json:"driver"`
@@ -246,7 +255,7 @@ func TestStateQueueReportsEachConnectionOfAFailoverConnection(t *testing.T) {
 
 	want := []string{"redis autoscaled 2", "database autoscaled 0", "sync none"}
 	if out.Driver != queue.DriverFailover || !slices.Equal(got, want) {
-		t.Fatalf("state queue failover = %s %q, want failover %q\n%s", out.Driver, got, want, answer)
+		t.Fatalf("state queue failover = %s %q, want failover %q\n%v", out.Driver, got, want, answer.answer)
 	}
 }
 
@@ -418,7 +427,7 @@ func TestFailedJobsReadFollowsTheFailer(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			read, err := failedJobsRead(test.config)
+			read, err := failedJobsRead(test.config, latestFailed, stateLatestFailed)
 			if !errors.Is(err, test.wantErr) {
 				t.Fatalf("err = %v, want %v", err, test.wantErr)
 			}
@@ -646,7 +655,11 @@ type stateQueryPlanCase struct {
 func stateQueryPlanCases(t *testing.T) []stateQueryPlanCase {
 	t.Helper()
 
-	failedRead, err := failedJobsRead(map[string]any{laravel.TableKey: testFailedTable})
+	failedRead, err := failedJobsRead(
+		map[string]any{laravel.TableKey: testFailedTable},
+		latestFailed+1,
+		stateLatestFailed,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,33 +671,42 @@ func stateQueryPlanCases(t *testing.T) []stateQueryPlanCase {
 		t.Fatal(err)
 	}
 
+	jobs, jobsArgs := waitingQuery(dbconn.SQLite, testJobsTable, waitingRead{
+		proj: nil, conn: queue.Connection{}, names: []string{testDefaultQueue, testOtherQueue},
+		from: jobPosition{Queue: 0, After: 1}, limit: stateListed,
+	})
+	cacheIndex := testCacheTable + " USING INDEX sqlite_autoindex_" + testCacheTable + "_1"
+
 	return []stateQueryPlanCase{
 		{
-			name: "jobs",
-			query: sqliteSampleQuery(t, testJobsTable, tableRead{
-				conn:   "",
-				table:  testJobsTable,
-				filter: &tableFilter{col: jobQueueColumn, vals: []string{testOtherQueue, testDefaultQueue}},
-				order:  sortKey{col: jobIDColumn, dir: sortAscending},
-				limit:  stateQueueSampleSize,
-			}),
-			search: sqliteSearch + testJobsTable + " USING INDEX " + jobsQueueIndex,
+			name:   "jobs",
+			query:  statement{text: jobs, args: jobsArgs},
+			search: sqliteSearch + "jobs_table USING INDEX " + jobsQueueIndex + " (queue=? AND rowid>?)",
 		},
-		{name: "failed jobs", query: sqliteSampleQuery(t, testFailedTable, failedRead), search: ""},
+		{
+			name:   "failed jobs",
+			query:  sqliteSampleQuery(t, testFailedTable, failedRead),
+			search: sqliteSearch + testFailedTable + " USING INTEGER PRIMARY KEY (rowid<?)",
+		},
 		{
 			name:   "failed jobs count",
 			query:  statement{text: count, args: nil},
 			search: sqliteScan + testFailedTable,
 		},
 		{
-			name:   "cache sample",
-			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheRead(store, "", "")),
-			search: "",
+			name:   "first cache entries",
+			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheRead(store, "", stateListed)),
+			search: sqliteScan + cacheIndex,
+		},
+		{
+			name:   "further cache entries",
+			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheRead(store, "key", stateListed)),
+			search: sqliteSearch + cacheIndex + " (key>?)",
 		},
 		{
 			name:   "cache lookup",
-			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheRead(store, "app_", "key")),
-			search: sqliteSearch + testCacheTable + " USING INDEX sqlite_autoindex_" + testCacheTable + "_1 (key=?)",
+			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheLookupRead(store, []string{"app_key", "key"})),
+			search: sqliteSearch + cacheIndex + " (key=?)",
 		},
 	}
 }

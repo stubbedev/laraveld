@@ -14,6 +14,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 	"github.com/stubbedev/laraveld/internal/loosejson"
+	"github.com/stubbedev/laraveld/internal/mcptool"
 	"github.com/stubbedev/laraveld/internal/resp"
 )
 
@@ -29,7 +30,7 @@ type cacheStore struct {
 	config map[string]any
 }
 
-func stateCache(ctx context.Context, proj *laravel.Project, args stateArgs) (map[string]any, error) {
+func stateCache(ctx context.Context, proj *laravel.Project, args stateArgs) (listing, error) {
 	name := args.Store
 	if name == "" {
 		name = proj.ConfigStringOr(
@@ -39,20 +40,19 @@ func stateCache(ctx context.Context, proj *laravel.Project, args stateArgs) (map
 
 	store := cacheStore{name: name, config: proj.ConfigMap("cache.stores." + name)}
 	driver := cacheDriver(cmp.Or(laravel.PHPString(store.config[laravel.DriverKey]), name))
-	key := args.Key
 
 	switch driver {
 	case cacheRedis:
-		return stateCacheRedis(ctx, proj, store, key)
+		return stateCacheRedis(ctx, proj, store, args)
 	case cacheDatabase:
-		return stateCacheDatabase(ctx, proj, store, key)
+		return stateCacheDatabase(ctx, proj, store, args)
 	case cacheFile:
-		return stateCacheFile(proj, store, key), nil
+		return unlisted(stateCacheFile(proj, store, args.Key)), nil
 	default:
-		return map[string]any{
+		return unlisted(map[string]any{
 			stateKeyStore: name, laravel.DriverKey: driver,
 			keyNote: "live inspection supported for redis, database, file stores only",
-		}, nil
+		}), nil
 	}
 }
 
@@ -67,12 +67,17 @@ func cachePrefix(proj *laravel.Project, store cacheStore) string {
 	return proj.ConfigStringOr("cache.prefix", proj.EnvOr("CACHE_PREFIX", ""))
 }
 
-func stateCacheRedis(ctx context.Context, proj *laravel.Project, store cacheStore, key string) (map[string]any, error) {
+func stateCacheRedis(ctx context.Context, proj *laravel.Project, store cacheStore, args stateArgs) (listing, error) {
+	after, err := mcptool.Resume(args.Paging, resp.ScannedKey{Key: "", Primary: 0, Cursor: "", Skip: 0})
+	if err != nil {
+		return listing{}, fmt.Errorf("resume the keys: %w", err)
+	}
+
 	conn := cmp.Or(laravel.PHPString(store.config[laravel.ConnectionKey]), stateDefaultName)
 
 	opened, err := dbconn.OpenRedis(proj, conn)
 	if err != nil {
-		return nil, fmt.Errorf("the cache's redis: %w", err)
+		return listing{}, fmt.Errorf("the cache's redis: %w", err)
 	}
 
 	redis, prefix := opened.Store, opened.Prefix+cachePrefix(proj, store)
@@ -80,35 +85,37 @@ func stateCacheRedis(ctx context.Context, proj *laravel.Project, store cacheStor
 
 	primaries, err := redis.Primaries(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("connect to the cache's redis: %w", err)
+		return listing{}, fmt.Errorf("connect to the cache's redis: %w", err)
 	}
 
 	out := map[string]any{
 		stateKeyStore: store.name, laravel.DriverKey: cacheRedis, laravel.ConnectionKey: conn,
 		"addresses": resp.Addrs(primaries), "db": primaries[0].DB, "key_prefix": prefix,
 	}
-	if key != "" {
-		found, lookupErr := redisCacheLookup(ctx, redis, prefix, key)
+	if args.Key != "" {
+		found, lookupErr := redisCacheLookup(ctx, redis, prefix, args.Key)
 		if lookupErr != nil {
-			return nil, fmt.Errorf("look up %q in the cache's redis: %w", key, lookupErr)
+			return listing{}, fmt.Errorf("look up %q in the cache's redis: %w", args.Key, lookupErr)
 		}
 
 		maps.Copy(out, found)
 
-		return out, nil
+		return unlisted(out), nil
 	}
 
 	out["dbsize"], err = resp.DBSize(ctx, redis)
 	if err != nil {
-		return nil, fmt.Errorf("count the keys of the cache's redis: %w", err)
+		return listing{}, fmt.Errorf("count the keys of the cache's redis: %w", err)
 	}
 
-	out["sample_keys"], err = resp.Scan(ctx, redis, resp.GlobEscape(prefix)+"*", stateCacheSampleKeys)
+	keys, err := resp.Scan(ctx, redis, resp.GlobEscape(prefix)+"*", after, args.Limit+1)
 	if err != nil {
-		return nil, fmt.Errorf("sample the keys of the cache's redis: %w", err)
+		return listing{}, fmt.Errorf("list the keys of the cache's redis: %w", err)
 	}
 
-	return out, nil
+	return listed(out, "keys", keys, args.Limit,
+		func(key resp.ScannedKey) any { return key.Key },
+		func(key resp.ScannedKey) any { return key }), nil
 }
 
 // cacheKeyCandidates are the keys a cache lookup of key tries, in order: with
@@ -150,45 +157,60 @@ func stateCacheDatabase(
 	ctx context.Context,
 	proj *laravel.Project,
 	store cacheStore,
-	key string,
-) (map[string]any, error) {
-	read := databaseCacheRead(store, cachePrefix(proj, store), key)
+	args stateArgs,
+) (listing, error) {
+	after, err := mcptool.Resume(args.Paging, "")
+	if err != nil {
+		return listing{}, fmt.Errorf("resume the entries: %w", err)
+	}
+
+	read := databaseCacheRead(store, after, args.Limit+1)
+
+	var candidates []string
+	if args.Key != "" {
+		candidates = cacheKeyCandidates(cachePrefix(proj, store), args.Key)
+		read = databaseCacheLookupRead(store, candidates)
+	}
 
 	res, err := readTable(ctx, proj, read)
 	if err != nil {
-		return nil, err
+		return listing{}, err
 	}
 
 	out := map[string]any{stateKeyStore: store.name, laravel.DriverKey: cacheDatabase, laravel.TableKey: read.table}
-	if read.filter == nil {
-		out["entries"] = rowsToMaps(res)
+	if candidates != nil {
+		maps.Copy(out, databaseCacheLookup(rowsToMaps(res), candidates))
 
-		return out, nil
+		return unlisted(out), nil
 	}
 
-	maps.Copy(out, databaseCacheLookup(rowsToMaps(res), read.filter.vals))
-
-	return out, nil
+	return listed(out, "entries", rowsToMaps(res), args.Limit,
+		func(row map[string]any) any { return row },
+		func(row map[string]any) any { return row[cacheKeyColumn] }), nil
 }
 
-// databaseCacheRead is the read of store's cache table: the rows of key's
-// candidates, looked up by the table's primary key, or a sample of the first
-// keys when key is empty.
-func databaseCacheRead(store cacheStore, prefix, key string) tableRead {
+// databaseCacheRead is the read of the first limit entries of store's cache
+// table after the key after, by key.
+func databaseCacheRead(store cacheStore, after string, limit int) tableRead {
 	read := tableRead{
-		conn:   laravel.PHPString(store.config[laravel.ConnectionKey]),
-		table:  cmp.Or(laravel.PHPString(store.config[laravel.TableKey]), stateDefaultName),
-		filter: nil,
-		order:  sortKey{col: cacheKeyColumn, dir: sortAscending},
-		limit:  stateCacheSampleKeys,
+		conn:  laravel.PHPString(store.config[laravel.ConnectionKey]),
+		table: cmp.Or(laravel.PHPString(store.config[laravel.TableKey]), stateDefaultName),
+		oneOf: nil,
+		order: sortKey{col: cacheKeyColumn, dir: sortAscending},
+		after: nil,
+		limit: limit,
 	}
-	if key == "" {
-		return read
+	if after != "" {
+		read.after = after
 	}
 
-	candidates := cacheKeyCandidates(prefix, key)
-	read.filter = &tableFilter{col: cacheKeyColumn, vals: candidates}
-	read.limit = len(candidates)
+	return read
+}
+
+// databaseCacheLookupRead is the read of the entries of store with one of keys.
+func databaseCacheLookupRead(store cacheStore, keys []string) tableRead {
+	read := databaseCacheRead(store, "", len(keys))
+	read.oneOf = keys
 
 	return read
 }

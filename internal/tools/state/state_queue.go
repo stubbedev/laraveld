@@ -5,15 +5,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/stubbedev/laraveld/internal/beanstalk"
 	"github.com/stubbedev/laraveld/internal/laravel"
-	"github.com/stubbedev/laraveld/internal/loosejson"
+	"github.com/stubbedev/laraveld/internal/mcptool"
 	"github.com/stubbedev/laraveld/internal/queue"
-	"github.com/stubbedev/laraveld/internal/resp"
 )
 
 // failedDriver is a queue.failed.driver value: the provider Laravel's
@@ -35,41 +32,65 @@ type queueReader struct {
 	now  time.Time
 }
 
-func stateQueue(ctx context.Context, reader queueReader, args stateArgs) map[string]any {
+func stateQueue(ctx context.Context, reader queueReader, args stateArgs) (listing, error) {
+	from, err := mcptool.Resume(args.Paging, jobPosition{Queue: 0, After: 0})
+	if err != nil {
+		return listing{}, fmt.Errorf("resume the jobs: %w", err)
+	}
+
 	name := queue.ConnectionName(reader.proj, args.Connection)
-	out := map[string]any{laravel.ConnectionKey: name}
+	list := unlisted(map[string]any{})
 
 	resolved, err := queue.Resolve(reader.proj, name)
 	if err != nil {
-		out[stateKeyConnectionError] = err.Error()
+		list.answer[stateKeyConnectionError] = err.Error()
 	} else {
-		maps.Copy(out, reader.routes(ctx, resolved, args.Queue))
+		list = reader.routes(ctx, resolved, jobList{queues: args.Queue, from: from, limit: args.Limit})
 	}
 
-	maps.Copy(out, stateFailedJobs(ctx, reader.proj))
+	if _, named := list.answer[laravel.ConnectionKey]; !named {
+		list.answer[laravel.ConnectionKey] = name
+	}
 
-	return out
+	latest, err := stateFailedJobs(ctx, reader.proj, latestFailed, stateLatestFailed)
+	if err != nil {
+		list.answer[stateKeyFailedError] = err.Error()
+	} else {
+		maps.Copy(list.answer, latest.showing(latest.rows))
+	}
+
+	return list, nil
+}
+
+// jobList selects waiting jobs: up to limit of the comma-separated queues,
+// from the place from on.
+type jobList struct {
+	queues string
+	from   jobPosition
+	limit  int
 }
 
 // routes is the state of the one connection resolved runs on, or,
 // when resolved stands for several, its driver and the state of each.
-func (r queueReader) routes(ctx context.Context, resolved queue.Resolved, arg string) map[string]any {
-	routes := make([]map[string]any, len(resolved.Routes()))
-	for i, route := range resolved.Routes() {
-		routes[i] = r.route(ctx, route, arg)
-	}
-
+func (r queueReader) routes(ctx context.Context, resolved queue.Resolved, jobs jobList) listing {
 	if !resolved.Expanded() {
-		return routes[0]
+		return r.route(ctx, resolved.Routes()[0], jobs)
 	}
 
-	return map[string]any{laravel.DriverKey: resolved.Driver(), stateKeyConnections: routes}
+	routes := make([]map[string]any, len(resolved.Routes()))
+
+	for i, route := range resolved.Routes() {
+		list := r.route(ctx, route, jobs)
+		routes[i] = list.showing(list.rows)
+	}
+
+	return unlisted(map[string]any{laravel.DriverKey: resolved.Driver(), stateKeyConnections: routes})
 }
 
 // route is the driver of route, how laraveld runs its workers and,
-// when laraveld reads its backlog, the depths and first waiting jobs of the
-// queues named in arg.
-func (r queueReader) route(ctx context.Context, route queue.Route, arg string) map[string]any {
+// when laraveld reads its backlog, the depths and waiting jobs of the queues
+// jobs names.
+func (r queueReader) route(ctx context.Context, route queue.Route, jobs jobList) listing {
 	out := map[string]any{
 		laravel.ConnectionKey: route.Connection,
 		laravel.DriverKey:     route.Driver,
@@ -80,51 +101,63 @@ func (r queueReader) route(ctx context.Context, route queue.Route, arg string) m
 	if !ok {
 		out[keyNote] = route.Note()
 
-		return out
+		return unlisted(out)
 	}
 
-	maps.Copy(out, r.jobs(ctx, probed, arg))
-
-	return out
+	return r.jobs(ctx, probed, jobs, out)
 }
 
-// stateFailedJobs is the count, up to stateFailedCountLimit, and the latest of
-// the failed jobs.
-func stateFailedJobs(ctx context.Context, proj *laravel.Project) map[string]any {
-	read, err := failedJobsRead(proj.ConfigMap(failedJobsConfigKey))
+// latestFailed is the position of the failed jobs that starts at the latest.
+const latestFailed int64 = 0
+
+// stateFailed is the failed jobs, a page of them after args' cursor.
+func stateFailed(ctx context.Context, proj *laravel.Project, args stateArgs) (listing, error) {
+	before, err := mcptool.Resume(args.Paging, latestFailed)
 	if err != nil {
-		return map[string]any{stateKeyFailedError: err.Error()}
+		return listing{}, fmt.Errorf("resume the failed jobs: %w", err)
 	}
 
-	sqlDB, table, err := openTable(ctx, proj, read)
+	return stateFailedJobs(ctx, proj, before, args.Limit)
+}
+
+// stateFailedJobs is the count of the failed jobs, up to
+// stateFailedCountLimit, and the latest limit of them before the ID before.
+func stateFailedJobs(ctx context.Context, proj *laravel.Project, before int64, limit int) (listing, error) {
+	read, err := failedJobsRead(proj.ConfigMap(failedJobsConfigKey), before, limit+1)
 	if err != nil {
-		return map[string]any{stateKeyFailedError: err.Error()}
+		return listing{}, err
+	}
+
+	sqlDB, table, err := openTable(ctx, proj, read.conn, read.table)
+	if err != nil {
+		return listing{}, err
 	}
 	defer func() { _ = sqlDB.Close() }()
 
 	count, err := countRows(ctx, sqlDB, table, read.order, stateFailedCountLimit)
 	if err != nil {
-		return map[string]any{stateKeyFailedError: err.Error()}
+		return listing{}, err
 	}
 
 	res, err := sampleRows(ctx, sqlDB, table, read)
 	if err != nil {
-		return map[string]any{stateKeyFailedError: err.Error()}
+		return listing{}, err
 	}
 
-	return map[string]any{
-		stateKeyFailed:       count.rows,
-		stateKeyFailedCapped: count.capped,
-		stateKeyFailedSample: decodePayloads(rowsToMaps(res), stateQueueSampleSize),
-	}
+	return listed(
+		map[string]any{stateKeyFailed: count.rows, stateKeyFailedCapped: count.capped},
+		stateKeyFailedSample, rowsToMaps(res), limit, decodePayload,
+		func(row map[string]any) any { return idOf(row) },
+	), nil
 }
 
 // failedJobsRead is the read of the table Laravel's queue.failer keeps failed
 // jobs in, picked from the queue.failed config the way
 // QueueServiceProvider::registerFailedJobServices picks its provider: none for
 // the null, file and dynamodb drivers, else the database table queue.failed
-// names, on its database connection (the default one when unset).
-func failedJobsRead(config map[string]any) (tableRead, error) {
+// names, on its database connection (the default one when unset). It reads up
+// to limit jobs, the latest first, before the ID before.
+func failedJobsRead(config map[string]any, before int64, limit int) (tableRead, error) {
 	rawDriver, hasDriver := config[laravel.DriverKey]
 	driver := failedDriver(laravel.PHPString(rawDriver))
 	table := laravel.PHPString(config[laravel.TableKey])
@@ -149,22 +182,27 @@ func failedJobsRead(config map[string]any) (tableRead, error) {
 			laravel.TableKey,
 		)
 	default:
-		return tableRead{
-			conn:   laravel.PHPString(config[keyDatabase]),
-			table:  table,
-			filter: nil,
-			order:  sortKey{col: jobIDColumn, dir: sortDescending},
-			limit:  stateQueueSampleSize,
-		}, nil
+		read := tableRead{
+			conn:  laravel.PHPString(config[keyDatabase]),
+			table: table,
+			oneOf: nil,
+			order: sortKey{col: jobIDColumn, dir: sortDescending},
+			after: nil,
+			limit: limit,
+		}
+		if before != latestFailed {
+			read.after = before
+		}
+
+		return read, nil
 	}
 }
 
-// jobs is the depths and the first waiting jobs of the queues named
-// in arg, comma-separated; of the connection's own queue when arg names none.
-func (r queueReader) jobs(ctx context.Context, probed queue.Probed, arg string) map[string]any {
+// jobs adds to out the depths and the waiting jobs of the queues list names,
+// or of the connection's own queue when it names none.
+func (r queueReader) jobs(ctx context.Context, probed queue.Probed, list jobList, out map[string]any) listing {
 	conn := probed.Connection()
-	names := queueNames(arg, conn.Queue())
-	out := map[string]any{}
+	names := queueNames(list.queues, conn.Queue())
 
 	depths, err := r.depths(ctx, probed, names)
 	if err != nil {
@@ -173,14 +211,18 @@ func (r queueReader) jobs(ctx context.Context, probed queue.Probed, arg string) 
 		out[stateKeyQueues] = depths
 	}
 
-	sample, err := queueSample(ctx, r.proj, conn, names)
+	waiting, err := waitingJobs(ctx, waitingRead{
+		proj: r.proj, conn: conn, names: names, from: list.from, limit: list.limit + 1,
+	})
 	if err != nil {
 		out[stateKeySampleError] = err.Error()
-	} else {
-		out[stateKeySample] = sample
+
+		return unlisted(out)
 	}
 
-	return out
+	return listed(out, stateKeySample, waiting, list.limit,
+		func(job waitingJob) any { return decodePayload(job.shown) },
+		func(job waitingJob) any { return job.after })
 }
 
 // queueNames splits the comma-separated queue argument, defaulting to
@@ -215,152 +257,4 @@ func (r queueReader) depths(ctx context.Context, conn queue.Probed, names []stri
 	}
 
 	return depths, nil
-}
-
-// queueSampler reads the first waiting jobs of a connection's queues.
-type queueSampler func(
-	ctx context.Context,
-	proj *laravel.Project,
-	conn queue.Connection,
-	names []string,
-) ([]map[string]any, error)
-
-// queueSamplers is the sampler of every queue driver the state tool lists
-// waiting jobs of.
-//
-//nolint:gochecknoglobals // the driver table queueSample looks up
-var queueSamplers = map[queue.Driver]queueSampler{
-	queue.DriverRedis:      queueSampleRedis,
-	queue.DriverDatabase:   queueSampleDatabase,
-	queue.DriverBeanstalkd: queueSampleBeanstalkd,
-}
-
-// queueSample is the first waiting jobs of the queues.
-func queueSample(
-	ctx context.Context,
-	proj *laravel.Project,
-	conn queue.Connection,
-	names []string,
-) ([]map[string]any, error) {
-	sample, ok := queueSamplers[conn.Driver()]
-	if !ok {
-		return nil, fmt.Errorf("%w %q", errNoQueueSample, conn.Driver())
-	}
-
-	return sample(ctx, proj, conn, names)
-}
-
-// queueSampleDatabase is the first jobs of a database queue's table.
-func queueSampleDatabase(
-	ctx context.Context,
-	proj *laravel.Project,
-	conn queue.Connection,
-	names []string,
-) ([]map[string]any, error) {
-	res, err := readTable(ctx, proj, tableRead{
-		conn:   conn.DatabaseConnection(),
-		table:  conn.JobsTable(),
-		filter: &tableFilter{col: jobQueueColumn, vals: names},
-		order:  sortKey{col: jobIDColumn, dir: sortAscending},
-		limit:  stateQueueSampleSize,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return decodePayloads(rowsToMaps(res), stateQueueSampleSize), nil
-}
-
-// queueSampleRedis is the head of each redis queue's ready list, read in as
-// few transactions as the store allows.
-func queueSampleRedis(
-	ctx context.Context,
-	proj *laravel.Project,
-	conn queue.Connection,
-	names []string,
-) ([]map[string]any, error) {
-	store, keys, err := conn.OpenRedis(proj)
-	if err != nil {
-		return nil, fmt.Errorf("the queue's redis: %w", err)
-	}
-	defer func() { _ = store.Close() }()
-
-	last := strconv.Itoa(stateQueueSampleSize - 1)
-
-	cmds := make([][]string, len(names))
-	for i, name := range names {
-		cmds[i] = []string{resp.CommandLRange, keys.List(name), "0", last}
-	}
-
-	replies, err := store.Transact(ctx, cmds)
-	if err != nil {
-		return nil, fmt.Errorf("read the queue heads: %w", err)
-	}
-
-	sample := make([]map[string]any, 0, stateQueueSampleSize)
-
-	for idx, reply := range replies {
-		items, isList := reply.([]any)
-		if !isList {
-			return nil, fmt.Errorf("%w: %s %s replied %v", errQueueHead, resp.CommandLRange, cmds[idx][1], reply)
-		}
-
-		for _, item := range items {
-			sample = append(
-				sample,
-				map[string]any{jobQueueColumn: names[idx], jobPayloadColumn: loosejson.Decode(fmt.Sprint(item))},
-			)
-		}
-	}
-
-	return sample[:min(len(sample), stateQueueSampleSize)], nil
-}
-
-// queueSampleBeanstalkd is the job at the head of each beanstalkd queue's
-// ready jobs, peeked in one pipelined round trip.
-func queueSampleBeanstalkd(
-	ctx context.Context,
-	_ *laravel.Project,
-	conn queue.Connection,
-	names []string,
-) ([]map[string]any, error) {
-	addr, err := conn.BeanstalkdAddr()
-	if err != nil {
-		return nil, fmt.Errorf("locate the queue's beanstalkd: %w", err)
-	}
-
-	client, err := beanstalk.Dial(ctx, addr)
-	if err != nil {
-		return nil, fmt.Errorf("connect to the queue's beanstalkd: %w", err)
-	}
-	defer func() { _ = client.Close() }()
-
-	jobs, err := client.PeekReady(ctx, names)
-	if err != nil {
-		return nil, fmt.Errorf("read the queue heads: %w", err)
-	}
-
-	sample := make([]map[string]any, 0, min(len(jobs), stateQueueSampleSize))
-	for _, job := range jobs[:min(len(jobs), stateQueueSampleSize)] {
-		sample = append(
-			sample,
-			map[string]any{jobQueueColumn: job.Tube, jobPayloadColumn: loosejson.Decode(string(job.Body))},
-		)
-	}
-
-	return sample, nil
-}
-
-// decodePayloads turns each row's JSON `payload` column into a nested object for
-// readability, capping the count.
-func decodePayloads(rows []map[string]any, limit int) []map[string]any {
-	rows = rows[:min(len(rows), limit)]
-
-	for _, m := range rows {
-		if pv, ok := m[jobPayloadColumn]; ok {
-			m[jobPayloadColumn] = loosejson.Decode(fmt.Sprint(pv))
-		}
-	}
-
-	return rows
 }

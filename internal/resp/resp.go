@@ -5,6 +5,7 @@ package resp
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -343,14 +344,25 @@ func GlobEscape(literal string) string {
 	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`).Replace(literal)
 }
 
-// Scan returns up to limit keys matching pattern via a bounded SCAN walk.
-func (c *Conn) Scan(ctx context.Context, pattern string, limit int) ([]string, error) {
-	cursor := scanStart
+// ScannedKey is a key and its place in the keys of a store: the Skip-th of the
+// SCAN reply at Cursor on the primary with index Primary. The zero ScannedKey
+// is the place before the first.
+type ScannedKey struct {
+	Key     string `json:"-"`
+	Primary int    `json:"primary,omitzero"`
+	Cursor  string `json:"cursor,omitzero"`
+	Skip    int    `json:"skip,omitzero"`
+}
 
-	var keys []string
+// Scan returns up to limit keys matching pattern after the key after.
+func (c *Conn) Scan(ctx context.Context, pattern string, after ScannedKey, limit int) ([]ScannedKey, error) {
+	var keys []ScannedKey
+
+	last := after
+	last.Cursor = cmp.Or(last.Cursor, scanStart)
 
 	for {
-		reply, err := c.Cmd(ctx, CommandScan, cursor, ArgMatch, pattern, ArgCount, scanBatch)
+		reply, err := c.Cmd(ctx, CommandScan, last.Cursor, ArgMatch, pattern, ArgCount, scanBatch)
 		if err != nil {
 			return nil, err
 		}
@@ -360,15 +372,18 @@ func (c *Conn) Scan(ctx context.Context, pattern string, limit int) ([]string, e
 			return nil, err
 		}
 
-		for _, key := range batch {
-			keys = append(keys, key)
+		for _, key := range batch[min(last.Skip, len(batch)):] {
+			last.Key = key
+			last.Skip++
+
+			keys = append(keys, last)
 			if len(keys) >= limit {
 				return keys, nil
 			}
 		}
 
-		cursor = next
-		if cursor == scanStart {
+		last.Cursor, last.Skip = next, 0
+		if next == scanStart {
 			return keys, nil
 		}
 	}

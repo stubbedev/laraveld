@@ -85,7 +85,9 @@ func startRedisServer(t *testing.T) redisServer {
 func (s redisServer) deleteKeys(ctx context.Context, t *testing.T) {
 	t.Helper()
 
-	keys, err := s.admin.Scan(ctx, resp.GlobEscape(s.prefix)+"*", redisKeysLimit)
+	start := resp.ScannedKey{Key: "", Primary: 0, Cursor: "", Skip: 0}
+
+	keys, err := s.admin.Scan(ctx, resp.GlobEscape(s.prefix)+"*", start, redisKeysLimit)
 	if err != nil {
 		t.Errorf("list the test's keys: %v", err)
 
@@ -96,7 +98,12 @@ func (s redisServer) deleteKeys(ctx context.Context, t *testing.T) {
 		return
 	}
 
-	_, err = s.admin.Cmd(ctx, append([]string{cmdDel}, keys...)...)
+	del := []string{cmdDel}
+	for _, key := range keys {
+		del = append(del, key.Key)
+	}
+
+	_, err = s.admin.Cmd(ctx, del...)
 	if err != nil {
 		t.Errorf("delete the test's keys: %v", err)
 	}

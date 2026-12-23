@@ -46,6 +46,7 @@ type docsPackage struct {
 //nolint:lll // struct tags cannot be wrapped
 type searchArgs struct {
 	workspace.AppArgs
+	mcptool.Paging
 
 	Queries    []string `json:"queries,omitzero"     jsonschema:"One or more search queries."`
 	Query      string   `json:"query,omitzero"       jsonschema:"A single query, in addition to queries."`
@@ -84,6 +85,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace, site Site) {
 		Reach:  mcptool.Internet,
 	}, searchArgs{
 		AppArgs: workspace.LiveApp(), Queries: nil, Query: "", Packages: nil, TokenLimit: docsDefaultTokenLimit,
+		Paging: mcptool.FirstPage(),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args searchArgs) (mcptool.Result, error) {
 		queries := args.queries()
 		if len(queries) == 0 {
@@ -98,10 +100,32 @@ func Register(set *mcptool.Set, apps *workspace.Workspace, site Site) {
 			packages = docsPackages(proj, args.Packages)
 		}
 
-		return site.search(ctx, searchRequest{
+		found, err := site.search(ctx, searchRequest{
 			Queries: queries, Packages: packages, TokenLimit: args.TokenLimit, Format: "markdown",
 		})
+		if err != nil {
+			return mcptool.Result{}, err
+		}
+
+		return paged(found, args.Paging)
 	})
+}
+
+// paged is text from the line paging asks for on.
+func paged(text string, paging mcptool.Paging) (mcptool.Result, error) {
+	first, err := mcptool.Resume(paging, 0)
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the search results: %w", err)
+	}
+
+	lines := slices.Collect(strings.Lines(text))
+	first = min(first, len(lines))
+
+	return mcptool.Paged(paging, mcptool.Page[string]{
+		Rows: lines[first:], More: false,
+		After:  func(shown int) any { return first + shown },
+		Answer: func(rows []string) mcptool.Result { return mcptool.Text(strings.Join(rows, "")) },
+	}), nil
 }
 
 // queries are the searches to run, without blanks and the match-everything
@@ -141,16 +165,16 @@ func docsPackages(proj *laravel.Project, names []string) []docsPackage {
 	return packages
 }
 
-// search posts request to the docs API and answers with what it returns.
-func (s Site) search(ctx context.Context, request searchRequest) (mcptool.Result, error) {
+// search posts request to the docs API and returns the text it answers with.
+func (s Site) search(ctx context.Context, request searchRequest) (string, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
-		return mcptool.Result{}, fmt.Errorf("encode docs search request: %w", err)
+		return "", fmt.Errorf("encode docs search request: %w", err)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+"/api/docs", bytes.NewReader(body))
 	if err != nil {
-		return mcptool.Result{}, fmt.Errorf("build docs search request: %w", err)
+		return "", fmt.Errorf("build docs search request: %w", err)
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -159,18 +183,18 @@ func (s Site) search(ctx context.Context, request searchRequest) (mcptool.Result
 
 	resp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
-		return mcptool.Result{}, fmt.Errorf("docs search request failed: %w", err)
+		return "", fmt.Errorf("docs search request failed: %w", err)
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, docsMaxResponseBytes))
 	if err != nil {
-		return mcptool.Result{}, fmt.Errorf("read the docs search response: %w", err)
+		return "", fmt.Errorf("read the docs search response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return mcptool.Result{}, fmt.Errorf(
+		return "", fmt.Errorf(
 			"%w %s: %s",
 			errDocsSearchStatus,
 			resp.Status,
@@ -178,7 +202,7 @@ func (s Site) search(ctx context.Context, request searchRequest) (mcptool.Result
 		)
 	}
 
-	return mcptool.Text(string(raw)), nil
+	return string(raw), nil
 }
 
 // majorX turns a composer version ("v11.9.0", "8.2.1") into Boost's "11.x"

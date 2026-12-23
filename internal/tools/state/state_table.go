@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/stubbedev/laraveld/internal/charset"
 	"github.com/stubbedev/laraveld/internal/laravel"
@@ -13,23 +14,19 @@ import (
 // isIdentifier reports whether name is safe to write into SQL as it is.
 func isIdentifier(name string) bool { return charset.Only(name, charset.Word) }
 
-// tableFilter narrows readTable to the rows whose column holds one of vals.
-type tableFilter struct {
-	col  string
-	vals []string
-}
-
 // tableRead is what readTable reads: up to limit rows of table on the
-// database connection conn, narrowed by filter when it is not nil. Rows come
-// in order of the filter column, then of order, the table's unique key, so an
-// index on the filter column (which carries the primary key) or on order
-// serves the sort and the sample is the same on the same data.
+// database connection conn, in order of the table's unique key order, which
+// its index serves.
 type tableRead struct {
-	conn   string
-	table  string
-	filter *tableFilter
-	order  sortKey
-	limit  int
+	conn  string
+	table string
+	// oneOf narrows the rows to those whose order column is one of these.
+	oneOf []string
+	order sortKey
+	// after narrows the rows to those that follow this value of the order
+	// column.
+	after any
+	limit int
 }
 
 // sortKey is a unique column of a table and the direction to read it in.
@@ -47,9 +44,18 @@ const (
 	sortDescending sortDirection = "DESC"
 )
 
+// follows is the SQL operator a value that comes after another satisfies.
+func (d sortDirection) follows() string {
+	if d == sortDescending {
+		return "<"
+	}
+
+	return ">"
+}
+
 // readTable returns the rows read asks for.
 func readTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbconn.Rows, error) {
-	sqlDB, table, err := openTable(ctx, proj, read)
+	sqlDB, table, err := openTable(ctx, proj, read.conn, read.table)
 	if err != nil {
 		return nil, err
 	}
@@ -58,16 +64,16 @@ func readTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbc
 	return sampleRows(ctx, sqlDB, table, read)
 }
 
-// openTable opens read's database connection and returns it with read's table
-// name, prefixed as the connection configures. The name is validated against
+// openTable opens the database connection conn and returns it with the name of
+// its table, prefixed as the connection configures. The name is validated against
 // isIdentifier, since it can't be bound as a parameter.
-func openTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbconn.DB, string, error) {
-	sqlDB, err := dbconn.OpenPinged(ctx, proj, read.conn)
+func openTable(ctx context.Context, proj *laravel.Project, conn, table string) (*dbconn.DB, string, error) {
+	sqlDB, err := dbconn.OpenPinged(ctx, proj, conn)
 	if err != nil {
 		return nil, "", fmt.Errorf("open the database: %w", err)
 	}
 
-	table := sqlDB.Prefix + read.table
+	table = sqlDB.Prefix + table
 	if !isIdentifier(table) {
 		_ = sqlDB.Close()
 
@@ -123,7 +129,7 @@ func sampleRows(ctx context.Context, sqlDB *dbconn.DB, table string, read tableR
 
 	rows, err := dbconn.Query(ctx, sqlDB, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("sample the rows of %s: %w", table, err)
+		return nil, fmt.Errorf("read the rows of %s: %w", table, err)
 	}
 
 	return rows, nil
@@ -131,39 +137,40 @@ func sampleRows(ctx context.Context, sqlDB *dbconn.DB, table string, read tableR
 
 // sampleQuery is the statement and arguments that read read's rows of table.
 func sampleQuery(driver dbconn.Driver, table string, read tableRead) (string, []any, error) {
-	cols := []string{read.order.col}
-	if read.filter != nil {
-		cols = append(cols, read.filter.col)
-	}
-
-	err := checkColumns(cols...)
+	err := checkColumns(read.order.col)
 	if err != nil {
 		return "", nil, err
 	}
 
 	var (
-		where, orderBy string
-		args           []any
+		where      string
+		conditions []string
+		args       []any
 	)
 
-	if filter := read.filter; filter != nil {
-		col := driver.QuoteIdent(filter.col)
-		where = " WHERE " + col + " IN (" + dbconn.Placeholders(len(filter.vals)) + ")"
+	column := driver.QuoteIdent(read.order.col)
 
-		if filter.col != read.order.col {
-			orderBy = orderTerm(driver, sortKey{col: filter.col, dir: read.order.dir}) + ", "
-		}
+	if read.oneOf != nil {
+		conditions = append(conditions, column+" IN ("+dbconn.Placeholders(len(read.oneOf))+")")
 
-		for _, val := range filter.vals {
-			args = append(args, val)
+		for _, value := range read.oneOf {
+			args = append(args, value)
 		}
 	}
 
-	orderBy += orderTerm(driver, read.order)
+	if read.after != nil {
+		conditions = append(conditions, column+" "+read.order.dir.follows()+" ?")
+		args = append(args, read.after)
+	}
+
+	if len(conditions) > 0 {
+		where = " WHERE " + strings.Join(conditions, " AND ")
+	}
 
 	// Every column: these are Laravel's own tables, whose columns vary by version.
 	//nolint:unqueryvet // table is validated by isIdentifier; the full row is what the state tool shows
-	query := "SELECT * FROM " + table + where + " ORDER BY " + orderBy + " LIMIT " + strconv.Itoa(read.limit)
+	query := "SELECT * FROM " + table + where + " ORDER BY " + orderTerm(driver, read.order) +
+		" LIMIT " + strconv.Itoa(read.limit)
 
 	return driver.Rebind(query), args, nil
 }

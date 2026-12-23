@@ -73,9 +73,9 @@ func TestStateCacheReadsARedisCluster(t *testing.T) {
 	}
 
 	var overview struct {
-		DBSize     int      `json:"dbsize"`
-		SampleKeys []string `json:"sample_keys"`
-		Addresses  []string `json:"addresses"`
+		DBSize    int      `json:"dbsize"`
+		Keys      []string `json:"keys"`
+		Addresses []string `json:"addresses"`
 	}
 
 	answer, err := stateCache(t.Context(), proj, cacheArgs("", ""))
@@ -85,7 +85,7 @@ func TestStateCacheReadsARedisCluster(t *testing.T) {
 
 	decodeState(t, answer, &overview)
 
-	if overview.DBSize != len(keys) || !slices.Equal(slices.Sorted(slices.Values(overview.SampleKeys)), keys) ||
+	if overview.DBSize != len(keys) || !slices.Equal(slices.Sorted(slices.Values(overview.Keys)), keys) ||
 		len(overview.Addresses) != testClusterNodes {
 		t.Errorf("overview = %+v, want %d keys %v on %d primaries", overview, len(keys), keys, testClusterNodes)
 	}
@@ -116,7 +116,13 @@ func TestStateQueueSamplesARedisCluster(t *testing.T) {
 	}
 
 	reader := queueReader{proj: proj, now: workspacetest.Now()}
-	decodeState(t, stateQueue(t.Context(), reader, queueArgs("redis", strings.Join(queues, ","))), &out)
+
+	answer, err := stateQueue(t.Context(), reader, queueArgs("redis", strings.Join(queues, ",")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decodeState(t, answer, &out)
 
 	if len(out.Sample) != len(queues) {
 		t.Errorf("sample = %+v (%s), want one job of each of %v", out.Sample, out.Error, queues)

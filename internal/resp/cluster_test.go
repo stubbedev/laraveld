@@ -261,13 +261,37 @@ func TestDBSizeAndScanReadEveryPrimaryOfACluster(t *testing.T) {
 		t.Errorf("DBSize = %d, %v; want %d", size, err, len(keys)+1)
 	}
 
-	found, err := resp.Scan(t.Context(), store, "queues:*", len(keys)+1)
-	if err != nil || !reflect.DeepEqual(slices.Sorted(slices.Values(found)), slices.Sorted(slices.Values(keys))) {
-		t.Errorf("Scan = %v, %v; want %v", found, err, keys)
+	for limit := 1; limit <= len(keys)+1; limit++ {
+		found := scanPages(t, store, "queues:*", limit)
+		if !slices.Equal(slices.Sorted(slices.Values(found)), slices.Sorted(slices.Values(keys))) {
+			t.Errorf("pages of %d keys hold %v, want each of %v once", limit, found, keys)
+		}
 	}
+}
 
-	found, err = resp.Scan(t.Context(), store, "queues:*", 1)
-	if err != nil || len(found) != 1 {
-		t.Errorf("Scan up to 1 key = %v, %v; want one key", found, err)
+// scanPages are the keys of store matching pattern, read limit at a time.
+func scanPages(t *testing.T, store resp.Store, pattern string, limit int) []string {
+	t.Helper()
+
+	var (
+		found []string
+		last  resp.ScannedKey
+	)
+
+	for {
+		page, err := resp.Scan(t.Context(), store, pattern, last, limit)
+		if err != nil || len(page) > limit {
+			t.Fatalf("Scan up to %d keys = %v, %v", limit, page, err)
+		}
+
+		if len(page) == 0 {
+			return found
+		}
+
+		for _, key := range page {
+			found = append(found, key.Key)
+		}
+
+		last = page[len(page)-1]
 	}
 }

@@ -95,7 +95,7 @@ func execResults(replies []Reply, cmds int) ([]any, error) {
 func DBSize(ctx context.Context, store Store) (int64, error) {
 	var total int64
 
-	err := onPrimaries(ctx, store, func(conn *Conn) (bool, error) {
+	err := onPrimaries(ctx, store, 0, func(_ int, conn *Conn) (bool, error) {
 		size, err := conn.Int(ctx, CommandDBSize)
 		total += size
 
@@ -105,13 +105,19 @@ func DBSize(ctx context.Context, store Store) (int64, error) {
 	return total, err
 }
 
-// Scan returns up to limit keys of store matching pattern, walking its
-// primaries in turn.
-func Scan(ctx context.Context, store Store, pattern string, limit int) ([]string, error) {
-	keys := make([]string, 0, limit)
+// Scan returns up to limit keys of store matching pattern after the key after,
+// walking its primaries in turn. As SCAN does, it may return a key twice
+// when keys change meanwhile.
+func Scan(ctx context.Context, store Store, pattern string, after ScannedKey, limit int) ([]ScannedKey, error) {
+	keys := make([]ScannedKey, 0, limit)
 
-	err := onPrimaries(ctx, store, func(conn *Conn) (bool, error) {
-		found, err := conn.Scan(ctx, pattern, limit-len(keys))
+	err := onPrimaries(ctx, store, after.Primary, func(index int, conn *Conn) (bool, error) {
+		start := after
+		if index != after.Primary {
+			start = ScannedKey{Key: "", Primary: index, Cursor: "", Skip: 0}
+		}
+
+		found, err := conn.Scan(ctx, pattern, start, limit-len(keys))
 		keys = append(keys, found...)
 
 		return len(keys) >= limit, err
@@ -120,21 +126,23 @@ func Scan(ctx context.Context, store Store, pattern string, limit int) ([]string
 	return keys, err
 }
 
-// onPrimaries calls each on a connection to each primary of store, in order,
-// until it reports it is done or fails.
-func onPrimaries(ctx context.Context, store Store, each func(*Conn) (bool, error)) error {
+// onPrimaries calls each on a connection to each primary of store from the
+// one with index first on, in order, until it reports it is done or fails.
+func onPrimaries(ctx context.Context, store Store, first int, each func(index int, conn *Conn) (bool, error)) error {
 	primaries, err := store.Primaries(ctx)
 	if err != nil {
 		return fmt.Errorf("find the redis primaries: %w", err)
 	}
 
-	for _, target := range primaries {
+	for index := first; index < len(primaries); index++ {
+		target := primaries[index]
+
 		conn, err := Dial(ctx, target)
 		if err != nil {
 			return err
 		}
 
-		done, err := each(conn)
+		done, err := each(index, conn)
 
 		err = errors.Join(err, conn.Close())
 		if err != nil {
