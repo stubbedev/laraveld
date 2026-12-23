@@ -48,6 +48,24 @@ final class Binary
         return $cached;
     }
 
+    /** Ensures the binary and writes where it is for the launcher to read. */
+    public static function locate(): string
+    {
+        $binary = self::ensure();
+        self::write(dirname(__DIR__) . '/.binary', "{$binary}\n");
+
+        return $binary;
+    }
+
+    /** Without permission to write to the package, the launcher asks again next time. */
+    private static function write(string $file, string $content): void
+    {
+        $tmp = "{$file}." . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($tmp, $content) !== strlen($content) || !@rename($tmp, $file)) {
+            @unlink($tmp);
+        }
+    }
+
     /** @return array{string, string, string} os, arch, executable extension */
     private static function target(): array
     {

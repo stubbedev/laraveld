@@ -1,5 +1,6 @@
 /laraveld
 /dist/
+/.binary*
 /bin/laraveld-native*
 /node_modules/
 .direnv/

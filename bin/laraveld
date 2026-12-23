@@ -1,5 +1,13 @@
 #!/bin/sh
-# The path comes over descriptor 3, because PHP can print warnings to stdout.
+# Starting PHP takes longer than most commands, so it only runs when it has not
+# yet written to .binary where this version's binary is. An update brings a
+# newer package.json. It writes the path to a file because it can print warnings
+# to stdout.
 set -eu
-binary=$(php -r 'require $argv[1]; try { file_put_contents("php://fd/3", \Stubbedev\Laraveld\Binary::ensure()); } catch (\Throwable $e) { fwrite(STDERR, "[laraveld] {$e->getMessage()}\n"); exit(1); }' -- "${0%/*}/../src/Binary.php" 3>&1 >&2)
+package="${0%/*}/.."
+located="$package/.binary"
+if [ ! "$located" -nt "$package/package.json" ] || ! read -r binary <"$located" || [ ! -x "$binary" ]; then
+    # shellcheck disable=SC2016 # PHP variables
+    binary=$(php -r 'require $argv[1]; try { file_put_contents("php://fd/3", \Stubbedev\Laraveld\Binary::locate()); } catch (\Throwable $e) { fwrite(STDERR, "[laraveld] {$e->getMessage()}\n"); exit(1); }' -- "$package/src/Binary.php" 3>&1 >&2)
+fi
 exec "$binary" "$@"
