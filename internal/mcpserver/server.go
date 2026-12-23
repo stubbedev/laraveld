@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime/debug"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -119,7 +121,23 @@ func Run(ctx context.Context, process workspace.Process, transport Transport) er
 		return err
 	}
 
-	return transport.serve(ctx, tools)
+	ctx, cancel := context.WithCancel(ctx)
+
+	idle := newIdleWatch(process.Clock, debug.FreeOSMemory)
+	for i, tool := range tools.tools {
+		tools.tools[i] = idle.report(tool)
+	}
+
+	var watching sync.WaitGroup
+
+	watching.Go(func() { idle.run(ctx) })
+
+	err = transport.serve(ctx, tools)
+
+	cancel()
+	watching.Wait()
+
+	return err
 }
 
 // serverInstructions is the MCP initialize instructions text: what the tool
