@@ -11,6 +11,9 @@ import (
 	"github.com/stubbedev/laraveld/internal/stack"
 )
 
+// allLines has rundir.OpenTail return every line it kept.
+const allLines = -1
+
 // devLog tails the output of the laraveld parts that keep their state in dir.
 func devLog(dir string, args logsArgs) (mcptool.Result, error) {
 	names, err := rundir.LogNames(dir)
@@ -32,20 +35,37 @@ func devLog(dir string, args logsArgs) (mcptool.Result, error) {
 		names = []string{name}
 	}
 
+	lines, err := partLines(dir, names, args)
+	if err != nil {
+		return mcptool.Result{}, err
+	}
+
+	if len(lines) == 0 {
+		return mcptool.Text("No matching lines in the dev logs."), nil
+	}
+
+	return mcptool.Text(strings.Join(lines, "\n")), nil
+}
+
+// partLines are the last matching lines of each named part, prefixed with its
+// name when there are several.
+func partLines(dir string, names []string, args logsArgs) ([]string, error) {
 	var out []string
 
 	for _, name := range names {
-		tail, lines, err := rundir.OpenTail(dir, name, args.Limit)
+		tail, lines, err := rundir.OpenTail(dir, name, allLines)
 		if err != nil {
-			return mcptool.Result{}, fmt.Errorf("read the %s log: %w", name, err)
+			return nil, fmt.Errorf("read the %s log: %w", name, err)
 		}
 
 		err = tail.Close()
 		if err != nil {
-			return mcptool.Result{}, fmt.Errorf("close the %s log: %w", name, err)
+			return nil, fmt.Errorf("close the %s log: %w", name, err)
 		}
 
-		for _, line := range lines {
+		lines = slices.DeleteFunc(lines, func(line string) bool { return !matching(line, args.Search) })
+
+		for _, line := range lastN(lines, args.Limit) {
 			if len(names) > 1 {
 				line = stack.Prefixed(name, line)
 			}
@@ -54,5 +74,5 @@ func devLog(dir string, args logsArgs) (mcptool.Result, error) {
 		}
 	}
 
-	return mcptool.Text(strings.Join(out, "\n")), nil
+	return out, nil
 }

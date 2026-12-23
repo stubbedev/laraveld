@@ -13,12 +13,15 @@ import (
 var logEntryStart = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}`)
 
 // maxLogTail caps how many bytes we read from the end of a log file.
-const maxLogTail = 2 << 20 // 2 MiB
+const (
+	mebibyteShift = 20
+	maxLogTail    = 2 << mebibyteShift
+)
 
 type logEntry struct {
-	Timestamp string `json:"timestamp,omitempty"`
-	Level     string `json:"level,omitempty"`
-	Channel   string `json:"channel,omitempty"`
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Channel   string `json:"channel"`
 	Message   string `json:"message"`
 }
 
@@ -60,7 +63,7 @@ func parseLogHeader(line string) (logEntry, string) {
 		return logEntry{Timestamp: "", Level: "", Channel: "", Message: ""}, line
 	}
 
-	return logEntry{Timestamp: match[1], Level: strings.ToUpper(match[3]), Channel: match[2], Message: ""}, match[4]
+	return logEntry{Timestamp: match[1], Level: strings.ToLower(match[3]), Channel: match[2], Message: ""}, match[4]
 }
 
 // parseLogEntries splits raw Laravel log text into entries (header line + any
@@ -106,10 +109,33 @@ func parseLogEntries(raw string) []logEntry {
 	return entries
 }
 
-func lastN(entries []logEntry, n int) []logEntry {
-	if n > 0 && len(entries) > n {
-		return entries[len(entries)-n:]
+// maxListedMessage is how much of an entry's first line a listing shows: enough
+// for an exception with the file it was thrown in.
+const maxListedMessage = 500
+
+// shortened is e as a listing shows it: the start of its message and how much
+// is left out.
+func (e logEntry) shortened() logEntry {
+	first, rest, _ := strings.Cut(e.Message, "\n")
+
+	if len(first) > maxListedMessage {
+		first = strings.ToValidUTF8(first[:maxListedMessage], "") + "…"
 	}
 
-	return entries
+	if rest != "" {
+		first += fmt.Sprintf(" (+%d lines)", strings.Count(rest, "\n")+1)
+	}
+
+	e.Message = first
+
+	return e
 }
+
+// matching reports whether text contains search, whatever the case. Every text
+// contains the empty search.
+func matching(text, search string) bool {
+	return strings.Contains(strings.ToLower(text), strings.ToLower(search))
+}
+
+// lastN are the last n of items.
+func lastN[T any](items []T, n int) []T { return items[max(len(items)-n, 0):] }

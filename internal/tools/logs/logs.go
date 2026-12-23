@@ -58,7 +58,9 @@ type logsArgs struct {
 
 	Source source `json:"source,omitzero" jsonschema:"Which log to read."`
 	Name   string `json:"name,omitzero"   jsonschema:"dev: the part, e.g. serve. Default: every part."`
-	Level  string `json:"level,omitzero"  jsonschema:"app: only this level, e.g. ERROR."`
+	Level  level  `json:"level,omitzero"  jsonschema:"app: the least severe level to show."`
+	Search string `json:"search,omitzero" jsonschema:"Only entries or lines containing this text."`
+	Full   bool   `json:"full,omitzero"   jsonschema:"app: whole messages with their stack traces."`
 	Limit  int    `json:"limit,omitzero"  jsonschema:"Most entries or lines to return."                maximum:"200" minimum:"1"`
 }
 
@@ -67,30 +69,21 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 	workspace.AddTool(apps, set, mcptool.Spec{
 		Name: "logs",
 		Description: "Read the app's logs. source=app tails the newest log file of the configured channel (single or " +
-			"daily driver, else storage/logs/laravel*.log) with an optional level filter; source=error returns the most " +
-			"recent error-level entry; source=browser tails storage/logs/browser.log (frontend); source=dev tails the " +
-			"output of the parts `laraveld up`, `serve`, `queue`, `ws` or `run` runs (all parts, each line prefixed " +
-			"`name | `, or one with name).",
+			"daily driver, else storage/logs/laravel*.log), long messages and stack traces shortened unless full; " +
+			"source=error returns the most recent entry of level error or worse, whole; " +
+			"source=browser tails storage/logs/browser.log (frontend); source=dev tails the output of the " +
+			"parts `laraveld up`, `serve`, `queue`, `ws` or `run` runs (all parts, each line prefixed `name | `, or one " +
+			"with name).",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, logsArgs{
 		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(),
-		Source: sourceApp, Name: "", Level: "", Limit: defaultLimit,
+		Source: sourceApp, Name: "", Level: levelDebug, Search: "", Full: false, Limit: defaultLimit,
 	}, reader{apps: apps}.logs)
 }
 
 // reader reads the logs of the workspace's apps.
 type reader struct{ apps *workspace.Workspace }
-
-// isErrorLevel reports whether a Monolog level is error-or-worse.
-func isErrorLevel(level string) bool {
-	switch level {
-	case "ERROR", "CRITICAL", "ALERT", "EMERGENCY":
-		return true
-	default:
-		return false
-	}
-}
 
 // appLogPath returns the newest file the app actually logs to. It reads
 // config/logging.php to honor a custom LOG_CHANNEL / path (including a `stack`
@@ -207,7 +200,7 @@ func (r reader) logs(_ context.Context, proj *laravel.Project, args logsArgs) (m
 
 		return devLog(dir, args)
 	case sourceBrowser:
-		return browserLog(proj, args.Limit)
+		return browserLog(proj, args)
 	case sourceApp, sourceError:
 		return appLog(proj, args)
 	default:
@@ -230,42 +223,36 @@ func appLog(proj *laravel.Project, args logsArgs) (mcptool.Result, error) {
 		return mcptool.Result{}, err
 	}
 
-	entries := parseLogEntries(string(raw))
-
+	least := args.Level
 	if args.Source == sourceError {
-		return lastErrorEntry(entries), nil
+		least = levelError
 	}
 
-	entries = filterLogLevel(entries, strings.ToUpper(args.Level))
+	entries := slices.DeleteFunc(parseLogEntries(string(raw)), func(entry logEntry) bool {
+		return !least.admits(entry.Level) || !matching(entry.Message, args.Search)
+	})
+	if len(entries) == 0 {
+		return mcptool.Text(fmt.Sprintf(
+			"No matching log entries in the last %d MiB of %s.", maxLogTail>>mebibyteShift, filepath.Base(path),
+		)), nil
+	}
+
+	if args.Source == sourceError {
+		return mcptool.Data(entries[len(entries)-1]), nil
+	}
 
 	entries = lastN(entries, args.Limit)
-	if len(entries) == 0 {
-		return mcptool.Text("No matching log entries."), nil
+
+	if !args.Full {
+		for i, entry := range entries {
+			entries[i] = entry.shortened()
+		}
 	}
 
 	return mcptool.Data(entries), nil
 }
 
-func lastErrorEntry(entries []logEntry) mcptool.Result {
-	for _, entry := range slices.Backward(entries) {
-		if isErrorLevel(entry.Level) {
-			return mcptool.Data(entry)
-		}
-	}
-
-	return mcptool.Text("No error-level entries found in the log tail.")
-}
-
-// filterLogLevel keeps only entries at level; an empty level keeps all.
-func filterLogLevel(entries []logEntry, level string) []logEntry {
-	if level == "" {
-		return entries
-	}
-
-	return slices.DeleteFunc(entries, func(entry logEntry) bool { return entry.Level != level })
-}
-
-func browserLog(proj *laravel.Project, limit int) (mcptool.Result, error) {
+func browserLog(proj *laravel.Project, args logsArgs) (mcptool.Result, error) {
 	path := proj.Path(logsDir, browserLogFile)
 
 	raw, err := tailBytes(path, maxLogTail)
@@ -279,15 +266,17 @@ func browserLog(proj *laravel.Project, limit int) (mcptool.Result, error) {
 		return mcptool.Result{}, err
 	}
 
-	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
-
-	if len(lines) > limit {
-		lines = lines[len(lines)-limit:]
-	}
-
-	if len(lines) == 0 || (len(lines) == 1 && lines[0] == "") {
+	text := strings.TrimRight(string(raw), "\n")
+	if text == "" {
 		return mcptool.Text("Browser log is empty."), nil
 	}
 
-	return mcptool.Text(strings.Join(lines, "\n")), nil
+	lines := slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
+		return !matching(line, args.Search)
+	})
+	if len(lines) == 0 {
+		return mcptool.Text("No matching lines in the browser log."), nil
+	}
+
+	return mcptool.Text(strings.Join(lastN(lines, args.Limit), "\n")), nil
 }

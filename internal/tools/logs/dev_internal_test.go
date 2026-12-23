@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,8 +21,9 @@ const (
 	partLine   = "listening"
 )
 
-func TestDevLogShowsEachPartPrefixedOrOneAlone(t *testing.T) {
-	t.Parallel()
+// loggedParts is the state directory of a session whose parts each wrote lines.
+func loggedParts(t *testing.T, lines string) string {
+	t.Helper()
 
 	dir := filepath.Join(t.TempDir(), "app")
 
@@ -33,14 +35,22 @@ func TestDevLogShowsEachPartPrefixedOrOneAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer func() { _ = session.Close() }()
+	t.Cleanup(func() { _ = session.Close() })
 
 	for name, log := range session.Logs() {
-		_, err = io.WriteString(log, name+" "+partLine+"\n")
+		_, err = io.WriteString(log, name+" "+lines)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+
+	return dir
+}
+
+func TestDevLogShowsEachPartPrefixedOrOneAlone(t *testing.T) {
+	t.Parallel()
+
+	dir := loggedParts(t, partLine+"\n")
 
 	result, err := devLog(dir, devArgs(""))
 	if err != nil ||
@@ -60,9 +70,28 @@ func TestDevLogShowsEachPartPrefixedOrOneAlone(t *testing.T) {
 	}
 }
 
+func TestDevLogSearchesPastTheLinesShown(t *testing.T) {
+	t.Parallel()
+
+	dir := loggedParts(t, "needle\none\ntwo\n")
+
+	args := devArgs(serverPart)
+	args.Limit = 1
+	args.Search = "NEEDLE"
+
+	result, err := devLog(dir, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := mcptooltest.Text(t, result, mcptool.TOON); !strings.Contains(got, "needle") {
+		t.Errorf("search shows %q, want the line further up", got)
+	}
+}
+
 func devArgs(part string) logsArgs {
 	return logsArgs{
 		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(),
-		Source: sourceDev, Name: part, Level: "", Limit: defaultLimit,
+		Source: sourceDev, Name: part, Level: levelDebug, Search: "", Full: false, Limit: defaultLimit,
 	}
 }

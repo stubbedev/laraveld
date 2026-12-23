@@ -1,6 +1,9 @@
 package logs
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseLogEntries(t *testing.T) {
 	t.Parallel()
@@ -16,8 +19,8 @@ func TestParseLogEntries(t *testing.T) {
 		t.Fatalf("got %d entries, want 3", len(entries))
 	}
 
-	if entries[1].Level != "ERROR" {
-		t.Errorf("entry 1 level = %q, want ERROR", entries[1].Level)
+	if entries[1].Level != "error" {
+		t.Errorf("entry 1 level = %q, want error", entries[1].Level)
 	}
 
 	if entries[1].Channel != "local" {
@@ -26,5 +29,41 @@ func TestParseLogEntries(t *testing.T) {
 
 	if got := entries[1].Message; got == "boom" || len(got) <= len("boom") {
 		t.Errorf("entry 1 message should include stack trace, got %q", got)
+	}
+}
+
+func TestLevelAdmitsAsSevereOrWorse(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		least level
+		entry string
+		want  bool
+	}{
+		{least: levelDebug, entry: "info", want: true},
+		{least: levelDebug, entry: "", want: true},
+		{least: levelError, entry: "critical", want: true},
+		{least: levelError, entry: "error", want: true},
+		{least: levelError, entry: "warning", want: false},
+		{least: levelError, entry: "", want: false},
+	} {
+		if got := test.least.admits(test.entry); got != test.want {
+			t.Errorf("%s admits %q = %v, want %v", test.least, test.entry, got, test.want)
+		}
+	}
+}
+
+func TestShortenedEntrySaysWhatItLeavesOut(t *testing.T) {
+	t.Parallel()
+
+	for message, want := range map[string]string{
+		"short":                               "short",
+		"one\ntwo\nthree":                     "one (+2 lines)",
+		strings.Repeat("é", maxListedMessage): strings.Repeat("é", maxListedMessage/2) + "…",
+	} {
+		entry := logEntry{Timestamp: "", Level: "", Channel: "", Message: message}
+		if got := entry.shortened().Message; got != want {
+			t.Errorf("shortened %.20q = %q, want %q", message, got, want)
+		}
 	}
 }

@@ -136,8 +136,13 @@ func TestLogsReadsEachSource(t *testing.T) {
 		"storage/logs/laravel.log": appLogText,
 		"storage/logs/browser.log": "one\ntwo\nthree\n",
 	}).check(t, map[string]toolCase{
-		"newest log":        ask(toolLogs, `{}`).shows("first", "broken", "Broken.php(12)", "last"),
-		"level":             ask(toolLogs, `{"level": "info"}`).shows("first", "last").hides("broken"),
+		"newest log": ask(toolLogs, `{}`).shows("[3]{timestamp,level,channel,message}:", "broken (+1 lines)", "last").
+			hides("Broken.php(12)"),
+		"full":              ask(toolLogs, `{"full": true}`).shows("Broken.php(12)"),
+		"search":            ask(toolLogs, `{"search": "broken.PHP"}`).shows("broken").hides("first", "last"),
+		"no match":          ask(toolLogs, `{"search": "nope"}`).shows("No matching log entries"),
+		"browser search":    ask(toolLogs, `{"source": "browser", "search": "w"}`).shows("two").hides("one", "three"),
+		"level":             ask(toolLogs, `{"level": "warning"}`).shows("broken").hides("first", "last"),
 		"limit":             ask(toolLogs, `{"limit": 1}`).shows("last").hides("first", "broken"),
 		"error":             ask(toolLogs, `{"source": "error"}`).shows("broken", "Broken.php(12)").hides("last"),
 		"browser":           ask(toolLogs, `{"source": "browser", "limit": 2}`).shows("two\nthree").hides("one"),
