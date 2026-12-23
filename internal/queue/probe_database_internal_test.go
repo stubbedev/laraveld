@@ -10,13 +10,13 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/stubbedev/storm/orm"
 
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
@@ -33,7 +33,6 @@ const (
 	inFlightAge       = 30
 	readyOffset       = -60
 	delayedOffset     = 600
-	paramsPerJob      = 4
 	planSchemaPattern = "laraveld_plan_%s"
 
 	mysqlCreateJobs = "create table `jobs` (`id` bigint unsigned not null auto_increment primary key, " +
@@ -72,24 +71,21 @@ func envOrSkip(t *testing.T, name string) string {
 	return value
 }
 
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func insertJobs(t *testing.T, target execer, driver dbconn.Driver, jobs []job) {
+func insertJobs(t *testing.T, conn *sql.Conn, driver dbconn.Driver, jobs []job) {
 	t.Helper()
 
+	ctx, name := driver.Bind(t.Context(), conn)
+
 	for batch := range slices.Chunk(jobs, insertBatchRows) {
-		args := make([]any, 0, len(batch)*paramsPerJob)
-		for _, j := range batch {
-			args = append(args, j.queue, j.reservedAt, testNow+j.availableAt, testNow)
+		rows := make([]map[string]any, len(batch))
+		for i, j := range batch {
+			rows[i] = map[string]any{
+				"queue": j.queue, "payload": "{}", "attempts": 0,
+				"reserved_at": j.reservedAt, "available_at": testNow + j.availableAt, "created_at": testNow,
+			}
 		}
 
-		query := "INSERT INTO " + driver.QuoteIdent(defaultJobsTable) + " (" + driver.QuoteIdent("queue") +
-			", payload, attempts, reserved_at, available_at, created_at) VALUES " +
-			strings.Repeat("(?, '{}', 0, ?, ?, ?), ", len(batch)-1) + "(?, '{}', 0, ?, ?, ?)"
-
-		_, err := target.ExecContext(t.Context(), driver.Rebind(query), args...)
+		err := orm.From(defaultJobsTable).On(name).WithContext(ctx).Insert(rows...)
 		if err != nil {
 			t.Fatalf("insert %d jobs: %v", len(batch), err)
 		}
@@ -232,11 +228,14 @@ func testBacklogPlans(t *testing.T, db *sql.DB, server planServer) {
 func explainDepthQuery(t *testing.T, conn *sql.Conn, server planServer, queues []string) any {
 	t.Helper()
 
+	query, args, err := server.driver.SQL(depthQuery(defaultJobsTable, queues, testCutoffs(), testTime()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var raw []byte
 
-	err := conn.QueryRowContext(t.Context(),
-		server.explain+depthQuery(server.driver, defaultJobsTable, len(queues)),
-		depthQueryArgs(queues, testCutoffs(), testTime())...).Scan(&raw)
+	err = conn.QueryRowContext(t.Context(), server.explain+query, args...).Scan(&raw)
 	if err != nil {
 		t.Fatalf("explain the depth query for %q: %v", queues, err)
 	}
@@ -307,11 +306,11 @@ func TestDatabaseDepthQueryLooksUpEachQueueOnMySQL(t *testing.T) {
 		driver: dbconn.MySQL,
 		isolate: func(schema string) []string {
 			return []string{
-				"CREATE DATABASE " + dbconn.MySQL.QuoteIdent(schema),
-				"USE " + dbconn.MySQL.QuoteIdent(schema),
+				"CREATE DATABASE " + "`" + schema + "`",
+				"USE " + "`" + schema + "`",
 			}
 		},
-		drop:    func(schema string) string { return "DROP DATABASE " + dbconn.MySQL.QuoteIdent(schema) },
+		drop:    func(schema string) string { return "DROP DATABASE " + "`" + schema + "`" },
 		create:  []string{mysqlCreateJobs, mysqlCreateJobsIndex},
 		analyze: mysqlAnalyzeJobs,
 		explain: mysqlExplain,
@@ -338,11 +337,11 @@ func TestDatabaseDepthQueryLooksUpEachQueueOnPgSQL(t *testing.T) {
 		driver: dbconn.PgSQL,
 		isolate: func(schema string) []string {
 			return []string{
-				"CREATE SCHEMA " + dbconn.PgSQL.QuoteIdent(schema),
-				"SET search_path TO " + dbconn.PgSQL.QuoteIdent(schema),
+				"CREATE SCHEMA " + pgx.Identifier{schema}.Sanitize(),
+				"SET search_path TO " + pgx.Identifier{schema}.Sanitize(),
 			}
 		},
-		drop:    func(schema string) string { return "DROP SCHEMA " + dbconn.PgSQL.QuoteIdent(schema) + " CASCADE" },
+		drop:    func(schema string) string { return "DROP SCHEMA " + pgx.Identifier{schema}.Sanitize() + " CASCADE" },
 		create:  []string{pgsqlCreateJobs, pgsqlCreateJobsIndex},
 		analyze: pgsqlAnalyzeJobs,
 		explain: pgsqlExplain,

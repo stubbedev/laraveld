@@ -1,12 +1,13 @@
 # Development
 
 ```sh
-just check        # every gate in order: vet, lint, sync-schema, sync-docs, test, build, sync-flake
+just check        # every gate in order: vet, lint, sync-models, sync-schema, sync-docs, test, build, sync-flake
 just vet          # go vet ./...
 just lint         # golangci-lint run (config in .golangci.yml)
 just test         # go test ./...
 just build        # compile-check every package
 just fmt          # apply the gofumpt, gci and golines formatters
+just sync-models  # regenerate the storm code of the database models
 just sync-schema  # regenerate schemas/laraveld.schema.json from the devconfig types
 just sync-docs    # regenerate docs/cli.md with `laraveld help --markdown`
 ```

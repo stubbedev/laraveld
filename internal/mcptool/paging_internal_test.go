@@ -2,6 +2,7 @@ package mcptool
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -28,11 +29,11 @@ func listTool(t *testing.T, name string, rows []string) Tool {
 	Add(&set, Spec{Name: name, Description: "", Effect: Reads, Reach: Local},
 		listArgs{Rendering: InTOON(), Paging: FirstPage(), Filter: "", Limit: 0},
 		func(_ context.Context, _ *mcp.CallToolRequest, args listArgs) (Result, error) {
-			skip, err := Resume(args.Paging, 0)
+			skip, err := Resume(args.Paging, uint64(0))
 
 			return Paged(args.Paging, Page[string]{
 				Rows: rows[skip:], More: false,
-				After:  func(shown int) any { return skip + shown },
+				After:  func(shown uint64) any { return skip + shown },
 				Answer: func(rows []string) Result { return Data(rows) },
 			}), err
 		})
@@ -127,6 +128,32 @@ func TestPagedSplitsBetweenRowsWhenTheAnswerIsTooLong(t *testing.T) {
 	}
 }
 
+// movedTo is the cursor next with another position.
+func movedTo(t *testing.T, next string, position int) string {
+	t.Helper()
+
+	raw, err := base64.RawURLEncoding.DecodeString(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var decoded cursor
+
+	err = json.Unmarshal(raw, &decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	paging := Paging{Cursor: "", scope: decoded.Scope, start: nil}
+
+	moved, err := paging.next(position)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return moved
+}
+
 func TestCursorBelongsToItsArguments(t *testing.T) {
 	t.Parallel()
 
@@ -149,6 +176,10 @@ func TestCursorBelongsToItsArguments(t *testing.T) {
 		"other tool": {
 			tool: listTool(t, "other", rows), args: map[string]any{argFilter: "x", argCursor: next},
 			want: errCursorElsewhere.Error(),
+		},
+		"before the first row": {
+			tool: tool, args: map[string]any{argFilter: "x", argCursor: movedTo(t, next, -1)},
+			want: errCursorUnreadable.Error(),
 		},
 		"not a cursor": {tool: tool, args: map[string]any{argCursor: "?"}, want: errCursorUnreadable.Error()},
 	} {

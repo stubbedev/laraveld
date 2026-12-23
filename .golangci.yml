@@ -26,6 +26,7 @@ linters:
             - github.com/stubbedev/laraveld
             - github.com/stubbedev/fsd
             - github.com/stubbedev/phpkit
+            - github.com/stubbedev/storm
             - github.com/ajitpratap0/GoSQLX
             - github.com/aws/aws-sdk-go-v2
             - github.com/ebitengine/purego

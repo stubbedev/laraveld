@@ -47,11 +47,11 @@ type devPosition map[string]partPosition
 // partPosition ends a page before line Before of a part's log. Digest is that
 // of the lines above it, which change when the log drops its oldest lines.
 type partPosition struct {
-	Before int    `json:"before"`
+	Before uint64 `json:"before"`
 	Digest string `json:"digest"`
 }
 
-func positionIn(lines []string, before int) partPosition {
+func positionIn(lines []string, before uint64) partPosition {
 	sum := sha256.Sum256([]byte(strings.Join(lines[:before], "\n")))
 
 	return partPosition{Before: before, Digest: hex.EncodeToString(sum[:digestBytes])}
@@ -63,7 +63,7 @@ const digestBytes = 6
 type devLine struct {
 	part string
 	text string
-	at   int
+	at   uint64
 }
 
 var errDevLogMoved = errors.New("dropped old lines since the last page; leave the cursor out to start over")
@@ -73,7 +73,7 @@ var errDevLogMoved = errors.New("dropped old lines since the last page; leave th
 type devPart struct {
 	name  string
 	lines []string
-	end   int
+	end   uint64
 }
 
 // openParts reads the logs of names, each up to where resumed ended it. A nil
@@ -87,7 +87,7 @@ func openParts(dir string, names []string, resumed devPosition) ([]devPart, erro
 			return nil, err
 		}
 
-		parts[index] = devPart{name: name, lines: lines, end: len(lines)}
+		parts[index] = devPart{name: name, lines: lines, end: uint64(len(lines))}
 
 		if resumed == nil {
 			continue
@@ -99,7 +99,7 @@ func openParts(dir string, names []string, resumed devPosition) ([]devPart, erro
 			position = positionIn(lines, 0)
 		}
 
-		if position.Before > len(lines) || positionIn(lines, position.Before) != position {
+		if position.Before > uint64(len(lines)) || positionIn(lines, position.Before) != position {
 			return nil, fmt.Errorf("the %s log %w", name, errDevLogMoved)
 		}
 
@@ -138,7 +138,7 @@ func devPage(dir string, names []string, args logsArgs) (mcptool.Result, error) 
 
 	return mcptool.Paged(args.Paging, mcptool.Page[devLine]{
 		Rows: shown, More: more,
-		After: func(count int) any { return positionAfter(parts, shown[:count]) },
+		After: func(count uint64) any { return positionAfter(parts, shown[:count]) },
 		Answer: func(rows []devLine) mcptool.Result {
 			if len(parts) == 1 {
 				return devLines(rows, func(line devLine) string { return line.text })
@@ -151,7 +151,7 @@ func devPage(dir string, names []string, args logsArgs) (mcptool.Result, error) 
 
 // positionAfter is where the page after one that showed the lines shown ends.
 func positionAfter(parts []devPart, shown []devLine) devPosition {
-	oldest := map[string]int{}
+	oldest := map[string]uint64{}
 	for _, line := range shown {
 		oldest[line.part] = line.at
 	}
@@ -189,9 +189,9 @@ func devLines(rows []devLine, write func(devLine) string) mcptool.Result {
 func (p devPart) matching(search string) []devLine {
 	var found []devLine
 
-	for at, text := range slices.Backward(p.lines[:p.end]) {
-		if matching(text, search) {
-			found = append(found, devLine{part: p.name, text: text, at: at})
+	for end := p.end; end > 0; end-- {
+		if text := p.lines[end-1]; matching(text, search) {
+			found = append(found, devLine{part: p.name, text: text, at: end - 1})
 		}
 	}
 

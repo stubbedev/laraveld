@@ -349,9 +349,9 @@ func GlobEscape(literal string) string {
 // is the place before the first.
 type ScannedKey struct {
 	Key     string `json:"-"`
-	Primary int    `json:"primary,omitzero"`
+	Primary uint64 `json:"primary,omitzero"`
 	Cursor  string `json:"cursor,omitzero"`
-	Skip    int    `json:"skip,omitzero"`
+	Skip    uint64 `json:"skip,omitzero"`
 }
 
 // Scan returns up to limit keys matching pattern after the key after.
@@ -372,7 +372,7 @@ func (c *Conn) Scan(ctx context.Context, pattern string, after ScannedKey, limit
 			return nil, err
 		}
 
-		for _, key := range batch[min(last.Skip, len(batch)):] {
+		for _, key := range batch[min(last.Skip, uint64(len(batch))):] {
 			last.Key = key
 			last.Skip++
 

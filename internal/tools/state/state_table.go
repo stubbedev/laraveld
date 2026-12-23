@@ -3,16 +3,12 @@ package state
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 
-	"github.com/stubbedev/laraveld/internal/charset"
+	"github.com/stubbedev/storm/orm"
+
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
-
-// isIdentifier reports whether name is safe to write into SQL as it is.
-func isIdentifier(name string) bool { return charset.Only(name, charset.Word) }
 
 // tableRead is what readTable reads: up to limit rows of table on the
 // database connection conn, in order of the table's unique key order, which
@@ -26,7 +22,7 @@ type tableRead struct {
 	// after narrows the rows to those that follow this value of the order
 	// column.
 	after any
-	limit int
+	limit uint32
 }
 
 // sortKey is a unique column of a table and the direction to read it in.
@@ -35,22 +31,31 @@ type sortKey struct {
 	dir sortDirection
 }
 
-// sortDirection is an SQL ORDER BY direction.
-type sortDirection string
+// sortDirection is the direction to read rows in.
+type sortDirection uint8
 
-// The ORDER BY directions.
+// The directions.
 const (
-	sortAscending  sortDirection = "ASC"
-	sortDescending sortDirection = "DESC"
+	sortAscending sortDirection = iota
+	sortDescending
 )
 
-// follows is the SQL operator a value that comes after another satisfies.
-func (d sortDirection) follows() string {
-	if d == sortDescending {
-		return "<"
+// apply orders query by k.
+func (k sortKey) apply(query orm.RowQuery) orm.RowQuery {
+	if k.dir == sortDescending {
+		return query.OrderByDesc(k.col)
 	}
 
-	return ">"
+	return query.OrderBy(k.col)
+}
+
+// follow keeps the rows of query that come after value in k's order.
+func (k sortKey) follow(query orm.RowQuery, value any) orm.RowQuery {
+	if k.dir == sortDescending {
+		return query.Where(k.col, orm.Lt, value)
+	}
+
+	return query.Where(k.col, orm.Gt, value)
 }
 
 // readTable returns the rows read asks for.
@@ -65,69 +70,19 @@ func readTable(ctx context.Context, proj *laravel.Project, read tableRead) (*dbc
 }
 
 // openTable opens the database connection conn and returns it with the name of
-// its table, prefixed as the connection configures. The name is validated against
-// isIdentifier, since it can't be bound as a parameter.
+// its table, prefixed as the connection configures.
 func openTable(ctx context.Context, proj *laravel.Project, conn, table string) (*dbconn.DB, string, error) {
 	sqlDB, err := dbconn.OpenPinged(ctx, proj, conn)
 	if err != nil {
 		return nil, "", fmt.Errorf("open the database: %w", err)
 	}
 
-	table = sqlDB.Prefix + table
-	if !isIdentifier(table) {
-		_ = sqlDB.Close()
-
-		return nil, "", fmt.Errorf("%w table name %q", errStateUnsafeName, table)
-	}
-
-	return sqlDB, table, nil
-}
-
-// rowCount is how many rows a table holds, counted up to a limit: capped
-// when it holds more than rows.
-type rowCount struct {
-	rows   int
-	capped bool
-}
-
-// countRows is how many rows table, already opened on sqlDB, holds, counting
-// no further than limit rows in order.
-func countRows(ctx context.Context, sqlDB *dbconn.DB, table string, order sortKey, limit int) (rowCount, error) {
-	query, err := countQuery(sqlDB.Driver, table, order, limit)
-	if err != nil {
-		return rowCount{}, err
-	}
-
-	var total int
-
-	err = sqlDB.QueryRowContext(ctx, query).Scan(&total)
-	if err != nil {
-		return rowCount{}, fmt.Errorf("count rows in %s: %w", table, err)
-	}
-
-	return rowCount{rows: min(total, limit), capped: total > limit}, nil
-}
-
-// countQuery is the statement that counts table's rows up to one past limit,
-// reading them in order.
-func countQuery(driver dbconn.Driver, table string, order sortKey, limit int) (string, error) {
-	err := checkColumns(order.col)
-	if err != nil {
-		return "", err
-	}
-
-	return "SELECT COUNT(*) FROM (SELECT 1 FROM " + table + " ORDER BY " + orderTerm(driver, order) +
-		" LIMIT " + strconv.Itoa(limit+1) + ") AS counted", nil
+	return sqlDB, sqlDB.Prefix + table, nil
 }
 
 // sampleRows reads read's rows of table, already opened on sqlDB.
 func sampleRows(ctx context.Context, sqlDB *dbconn.DB, table string, read tableRead) (*dbconn.Rows, error) {
-	query, args, err := sampleQuery(sqlDB.Driver, table, read)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := dbconn.Query(ctx, sqlDB, query, args...)
+	rows, err := sqlDB.Select(ctx, read.rows(table))
 	if err != nil {
 		return nil, fmt.Errorf("read the rows of %s: %w", table, err)
 	}
@@ -135,61 +90,30 @@ func sampleRows(ctx context.Context, sqlDB *dbconn.DB, table string, read tableR
 	return rows, nil
 }
 
-// sampleQuery is the statement and arguments that read read's rows of table.
-func sampleQuery(driver dbconn.Driver, table string, read tableRead) (string, []any, error) {
-	err := checkColumns(read.order.col)
-	if err != nil {
-		return "", nil, err
-	}
+// rows is the query for r's rows of table, with every column: these are
+// Laravel's own tables, whose columns vary by version.
+func (r tableRead) rows(table string) orm.RowQuery {
+	query := orm.From(table)
 
-	var (
-		where      string
-		conditions []string
-		args       []any
-	)
-
-	column := driver.QuoteIdent(read.order.col)
-
-	if read.oneOf != nil {
-		conditions = append(conditions, column+" IN ("+dbconn.Placeholders(len(read.oneOf))+")")
-
-		for _, value := range read.oneOf {
-			args = append(args, value)
+	if r.oneOf != nil {
+		keys := make([]any, len(r.oneOf))
+		for i, key := range r.oneOf {
+			keys[i] = key
 		}
+
+		query = query.WhereIn(r.order.col, keys...)
 	}
 
-	if read.after != nil {
-		conditions = append(conditions, column+" "+read.order.dir.follows()+" ?")
-		args = append(args, read.after)
+	if r.after != nil {
+		query = r.order.follow(query, r.after)
 	}
 
-	if len(conditions) > 0 {
-		where = " WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	// Every column: these are Laravel's own tables, whose columns vary by version.
-	//nolint:unqueryvet // table is validated by isIdentifier; the full row is what the state tool shows
-	query := "SELECT * FROM " + table + where + " ORDER BY " + orderTerm(driver, read.order) +
-		" LIMIT " + strconv.Itoa(read.limit)
-
-	return driver.Rebind(query), args, nil
+	return r.order.apply(query).Limit(int(r.limit))
 }
 
-// checkColumns refuses the column names isIdentifier does not accept, since they
-// can't be bound as parameters.
-func checkColumns(cols ...string) error {
-	for _, col := range cols {
-		if !isIdentifier(col) {
-			return fmt.Errorf("%w column name %q", errStateUnsafeName, col)
-		}
-	}
-
-	return nil
-}
-
-// orderTerm is the ORDER BY term that reads by key.
-func orderTerm(driver dbconn.Driver, key sortKey) string {
-	return driver.QuoteIdent(key.col) + " " + string(key.dir)
+// keys is the query for the keys of every row of table, in r's order.
+func (r tableRead) keys(table string) orm.RowQuery {
+	return r.order.apply(orm.From(table).Select(r.order.col))
 }
 
 func rowsToMaps(res *dbconn.Rows) []map[string]any {

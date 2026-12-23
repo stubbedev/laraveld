@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
+
+	"github.com/stubbedev/storm/orm"
 
 	"github.com/stubbedev/laraveld/internal/beanstalk"
 	"github.com/stubbedev/laraveld/internal/laravel"
@@ -20,8 +21,8 @@ import (
 // index Queue, after the job After, which is an ID in a database and how many
 // jobs precede the place in a Redis list.
 type jobPosition struct {
-	Queue int64 `json:"queue"`
-	After int64 `json:"after"`
+	Queue uint64 `json:"queue"`
+	After uint64 `json:"after"`
 }
 
 // waitingJob is a waiting job as the tool shows it and the place after it.
@@ -37,11 +38,11 @@ type waitingRead struct {
 	conn  queue.Connection
 	names []string
 	from  jobPosition
-	limit int
+	limit uint32
 }
 
 // remaining are the queues with jobs from the place from on.
-func (r waitingRead) remaining() []string { return r.names[min(r.from.Queue, int64(len(r.names))):] }
+func (r waitingRead) remaining() []string { return r.names[min(r.from.Queue, uint64(len(r.names))):] }
 
 // waitingReaders reads the waiting jobs of every queue driver that can list
 // them without taking them.
@@ -75,9 +76,7 @@ func waitingInDatabase(ctx context.Context, read waitingRead) ([]waitingJob, err
 	}
 	defer func() { _ = sqlDB.Close() }()
 
-	query, args := waitingQuery(sqlDB.Driver, table, read)
-
-	res, err := dbconn.Query(ctx, sqlDB, query, args...)
+	res, err := sqlDB.Select(ctx, waitingQuery(table, read))
 	if err != nil {
 		return nil, fmt.Errorf("read the jobs in %s: %w", table, err)
 	}
@@ -85,7 +84,7 @@ func waitingInDatabase(ctx context.Context, read waitingRead) ([]waitingJob, err
 	jobs := make([]waitingJob, 0, len(res.Values))
 
 	for _, row := range rowsToMaps(res) {
-		at := jobPosition{Queue: dbconn.Integer(row[queueIndexColumn]), After: idOf(row)}
+		at := jobPosition{Queue: dbconn.Unsigned(row[queueIndexColumn]), After: idOf(row)}
 
 		delete(row, queueIndexColumn)
 
@@ -103,34 +102,32 @@ func waitingInDatabase(ctx context.Context, read waitingRead) ([]waitingJob, err
 // row is of.
 const queueIndexColumn = "laraveld_queue_index"
 
-// waitingQuery is the statement and arguments that read, of each of read's
-// remaining queues, as many jobs as read may return. Each queue is its own
-// UNION ALL branch with an equality on queue and no reserved_at, so every
-// branch seeks in Laravel's index on queue, or on queue and reserved_at, which
-// ends in the ID, and stops at its limit.
-func waitingQuery(driver dbconn.Driver, table string, read waitingRead) (string, []any) {
-	const argsPerQueue = 2
+// waitingQuery reads, of each of read's remaining queues, as many jobs as read
+// may return. Each queue is its own UNION ALL branch with an equality on queue
+// and no reserved_at, so every branch seeks in Laravel's index on queue, or on
+// queue and reserved_at, which ends in the ID, and stops at its limit. A limit
+// on the first query of a union would hold for all of it, so that one is empty.
+func waitingQuery(table string, read waitingRead) orm.RowQuery {
+	branch := func(index uint64) orm.RowQuery {
+		return orm.From(table).
+			Select(table + ".*").
+			SelectRaw(strconv.FormatUint(index, 10) + " AS " + queueIndexColumn)
+	}
 
-	names := read.remaining()
-	branches := make([]string, len(names))
-	args := make([]any, 0, len(names)*argsPerQueue)
-	idColumn, reserved := driver.QuoteIdent(jobIDColumn), driver.QuoteIdent(jobReservedColumn)
+	query := branch(read.from.Queue).WhereRaw("1 = 0")
 	after := read.from.After
 
-	for slot, name := range names {
-		index := strconv.FormatInt(read.from.Queue+int64(slot), 10)
-		// Every column: Laravel's own table, whose columns vary by version.
-		//nolint:unqueryvet // openTable validated table; the full row is what the state tool shows
-		branches[slot] = "SELECT * FROM (SELECT " + index + " AS " + queueIndexColumn + ", jobs_table.* FROM " +
-			table + " AS jobs_table WHERE " + driver.QuoteIdent(jobQueueColumn) + " = ? AND " + reserved +
-			" IS NULL AND " + idColumn + " > ? ORDER BY " + idColumn + " LIMIT " +
-			strconv.Itoa(read.limit) + ") AS queue_" + index
-
-		args = append(args, name, after)
+	for slot, name := range read.remaining() {
+		query = query.UnionAll(branch(read.from.Queue+uint64(slot)).
+			Where(jobQueueColumn, orm.Eq, name).
+			WhereNull(jobReservedColumn).
+			Where(jobIDColumn, orm.Gt, after).
+			OrderBy(jobIDColumn).
+			Limit(int(read.limit)))
 		after = 0
 	}
 
-	return driver.Rebind(strings.Join(branches, " UNION ALL ")), args
+	return query
 }
 
 // waitingInRedis is the ready list of each redis queue, read in as few
@@ -144,7 +141,7 @@ func waitingInRedis(ctx context.Context, read waitingRead) ([]waitingJob, error)
 
 	names := read.remaining()
 	cmds := make([][]string, len(names))
-	starts := make([]int64, len(names))
+	starts := make([]uint64, len(names))
 
 	for slot, name := range names {
 		if slot == 0 {
@@ -153,7 +150,7 @@ func waitingInRedis(ctx context.Context, read waitingRead) ([]waitingJob, error)
 
 		cmds[slot] = []string{
 			resp.CommandLRange, keys.List(name),
-			strconv.FormatInt(starts[slot], 10), strconv.FormatInt(starts[slot]+int64(read.limit)-1, 10),
+			strconv.FormatUint(starts[slot], 10), strconv.FormatUint(starts[slot]+uint64(read.limit)-1, 10),
 		}
 	}
 
@@ -173,12 +170,12 @@ func waitingInRedis(ctx context.Context, read waitingRead) ([]waitingJob, error)
 		for offset, item := range items {
 			jobs = append(jobs, waitingJob{
 				shown: map[string]any{jobQueueColumn: names[slot], jobPayloadColumn: item},
-				after: jobPosition{Queue: read.from.Queue + int64(slot), After: starts[slot] + int64(offset) + 1},
+				after: jobPosition{Queue: read.from.Queue + uint64(slot), After: starts[slot] + uint64(offset) + 1},
 			})
 		}
 	}
 
-	return jobs[:min(len(jobs), read.limit)], nil
+	return jobs[:min(len(jobs), int(read.limit))], nil
 }
 
 // waitingInBeanstalkd is the job at the head of each beanstalkd queue's ready
@@ -204,7 +201,7 @@ func waitingInBeanstalkd(ctx context.Context, read waitingRead) ([]waitingJob, e
 	for i, head := range heads {
 		jobs[i] = waitingJob{
 			shown: map[string]any{jobQueueColumn: head.Tube, jobPayloadColumn: string(head.Body)},
-			after: jobPosition{Queue: int64(slices.Index(read.names, head.Tube)) + 1, After: 0},
+			after: jobPosition{Queue: uint64(len(read.names[:slices.Index(read.names, head.Tube)+1])), After: 0},
 		}
 	}
 
@@ -221,4 +218,4 @@ func decodePayload(row map[string]any) any {
 }
 
 // idOf is the ID of a row of one of Laravel's job tables.
-func idOf(row map[string]any) int64 { return dbconn.Integer(row[jobIDColumn]) }
+func idOf(row map[string]any) uint64 { return dbconn.Unsigned(row[jobIDColumn]) }

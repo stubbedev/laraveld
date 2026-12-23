@@ -13,8 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	// Registered with database/sql for the connections Open hands out.
 	"github.com/ajitpratap0/GoSQLX/pkg/sql/keywords"
@@ -315,42 +313,4 @@ func (d Driver) Dialect() (keywords.SQLDialect, error) {
 	default:
 		return "", fmt.Errorf("%w %q: no known SQL dialect", errDBUnsupportedDriver, d)
 	}
-}
-
-// QuoteIdent quotes a SQL identifier for the driver: MySQL uses backticks
-// (ANSI_QUOTES off), everything else the standard double quotes.
-func (d Driver) QuoteIdent(s string) string {
-	if d == MySQL {
-		return "`" + strings.ReplaceAll(s, "`", "``") + "`"
-	}
-
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
-}
-
-// Placeholders is a list of n `?` placeholders for an IN clause, for Rebind
-// to convert. n must be at least one, as `IN ()` is not valid SQL.
-func Placeholders(n int) string {
-	return strings.Repeat("?, ", n-1) + "?"
-}
-
-// Rebind converts `?` placeholders to the driver's parameter style: mysql and
-// sqlite use `?`, pgsql uses `$1`, `$2`, ….
-func (d Driver) Rebind(query string) string {
-	if d != PgSQL {
-		return query
-	}
-
-	parts := strings.Split(query, "?")
-
-	var out strings.Builder
-
-	out.WriteString(parts[0])
-
-	for idx, part := range parts[1:] {
-		out.WriteByte('$')
-		out.WriteString(strconv.Itoa(idx + 1))
-		out.WriteString(part)
-	}
-
-	return out.String()
 }

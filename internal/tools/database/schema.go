@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stubbedev/storm/orm"
+
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
 
@@ -71,42 +73,30 @@ func checkSessionEscapes(ctx context.Context, conn *sql.Conn, query string) erro
 	return checkStringEscapes(query, sqlMode)
 }
 
-// schemaQuery is one introspection statement and the arguments it binds.
-type schemaQuery struct {
-	text string
-	args []any
-}
-
-// listTablesQuery is the statement listing the schema's tables for a driver.
-func listTablesQuery(driver dbconn.Driver, schema string) schemaQuery {
-	switch driver {
-	case dbconn.MySQL:
-		return schemaQuery{
-			text: "SELECT table_name FROM information_schema.tables WHERE table_schema = ? ORDER BY table_name",
-			args: []any{schema},
-		}
-	case dbconn.PgSQL:
-		return schemaQuery{
-			text: "SELECT table_name FROM information_schema.tables " +
-				"WHERE table_schema = $1 AND table_type='BASE TABLE' ORDER BY table_name",
-			args: []any{schema},
-		}
-	case dbconn.SQLite:
-		return schemaQuery{
-			text: "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-			args: nil,
-		}
-	default:
-		// dbconn.Open only hands out the drivers above.
-		return schemaQuery{text: "", args: nil}
+// listTablesQuery lists the schema's tables for a driver.
+func listTablesQuery(driver dbconn.Driver, schema string) orm.RowQuery {
+	if driver == dbconn.SQLite {
+		return orm.From("sqlite_master").
+			Select("name").
+			Where("type", orm.Eq, "table").
+			WhereRaw("name NOT LIKE 'sqlite_%'").
+			OrderBy("name")
 	}
+
+	tables := orm.From("information_schema.tables").
+		Select(tableNameColumn).
+		Where(tableSchemaColumn, orm.Eq, schema).
+		OrderBy(tableNameColumn)
+	if driver == dbconn.PgSQL {
+		return tables.Where("table_type", orm.Eq, "BASE TABLE")
+	}
+
+	return tables
 }
 
 // listTables returns table names for the connection's schema.
 func listTables(ctx context.Context, sqlDB *dbconn.DB) ([]string, error) {
-	query := listTablesQuery(sqlDB.Driver, sqlDB.Schema)
-
-	res, err := dbconn.Query(ctx, sqlDB, query.text, query.args...)
+	res, err := sqlDB.Select(ctx, listTablesQuery(sqlDB.Driver, sqlDB.Schema))
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
@@ -126,97 +116,92 @@ type tableDetail struct {
 	ForeignKeys []dbconn.Record `json:"foreign_keys,omitempty"`
 }
 
-// tableQueries are the statements describeTable runs for one table.
+// The columns of information_schema that name a table.
+const (
+	tableSchemaColumn = "table_schema"
+	tableNameColumn   = "table_name"
+)
+
+// tableQueries read what describeTable tells of one table.
 type tableQueries struct {
-	columns, indexes, foreignKeys schemaQuery
+	columns, indexes, foreignKeys orm.RowQuery
 }
 
 func mysqlTableQueries(schema, table string) tableQueries {
-	args := []any{schema, table}
+	about := func(view string) orm.RowQuery {
+		return orm.From("information_schema."+view).
+			Where(tableSchemaColumn, orm.Eq, schema).
+			Where(tableNameColumn, orm.Eq, table)
+	}
 
 	return tableQueries{
-		columns: schemaQuery{
-			text: "SELECT column_name, column_type, is_nullable, column_default, column_key, extra " +
-				"FROM information_schema.columns WHERE table_schema=? AND table_name=? ORDER BY ordinal_position",
-			args: args,
-		},
-		indexes: schemaQuery{
-			text: "SELECT index_name, column_name, non_unique, seq_in_index " +
-				"FROM information_schema.statistics WHERE table_schema=? AND table_name=? " +
-				"ORDER BY index_name, seq_in_index",
-			args: args,
-		},
-		foreignKeys: schemaQuery{
-			text: "SELECT column_name, referenced_table_name, referenced_column_name " +
-				"FROM information_schema.key_column_usage " +
-				"WHERE table_schema=? AND table_name=? AND referenced_table_name IS NOT NULL",
-			args: args,
-		},
+		columns: about("columns").
+			Select("column_name", "column_type", "is_nullable", "column_default", "column_key", "extra").
+			OrderBy("ordinal_position"),
+		indexes: about("statistics").
+			Select("index_name", "column_name", "non_unique", "seq_in_index").
+			OrderBy("index_name").OrderBy("seq_in_index"),
+		foreignKeys: about("key_column_usage").
+			Select("column_name", "referenced_table_name", "referenced_column_name").
+			WhereNotNull("referenced_table_name"),
 	}
 }
 
 func pgsqlTableQueries(schema, table string) tableQueries {
-	args := []any{schema, table}
-
 	return tableQueries{
-		columns: schemaQuery{
-			text: "SELECT column_name, data_type, is_nullable, column_default " +
-				"FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position",
-			args: args,
-		},
-		indexes: schemaQuery{
-			text: "SELECT indexname, indexdef FROM pg_indexes " +
-				"WHERE schemaname=$1 AND tablename=$2 ORDER BY indexname",
-			args: args,
-		},
-		foreignKeys: schemaQuery{
-			text: `SELECT kcu.column_name, ccu.table_name AS referenced_table, ccu.column_name AS referenced_column
-FROM information_schema.table_constraints tc
+		columns: orm.From("information_schema.columns").
+			Select("column_name", "data_type", "is_nullable", "column_default").
+			Where(tableSchemaColumn, orm.Eq, schema).
+			Where(tableNameColumn, orm.Eq, table).
+			OrderBy("ordinal_position"),
+		indexes: orm.From("pg_indexes").
+			Select("indexname", "indexdef").
+			Where("schemaname", orm.Eq, schema).
+			Where("tablename", orm.Eq, table).
+			OrderBy("indexname"),
+		foreignKeys: orm.FromRaw(`information_schema.table_constraints tc
 JOIN information_schema.key_column_usage kcu
   ON tc.constraint_name=kcu.constraint_name AND tc.table_schema=kcu.table_schema
 JOIN information_schema.constraint_column_usage ccu
-  ON ccu.constraint_name=tc.constraint_name AND ccu.table_schema=tc.table_schema
-WHERE tc.constraint_type='FOREIGN KEY' AND tc.table_schema=$1 AND tc.table_name=$2`,
-			args: args,
-		},
+  ON ccu.constraint_name=tc.constraint_name AND ccu.table_schema=tc.table_schema`).
+			Select("kcu.column_name").
+			SelectRaw("ccu.table_name AS referenced_table").
+			SelectRaw("ccu.column_name AS referenced_column").
+			Where("tc.constraint_type", orm.Eq, "FOREIGN KEY").
+			Where("tc.table_schema", orm.Eq, schema).
+			Where("tc.table_name", orm.Eq, table),
 	}
 }
 
 func sqliteTableQueries(table string) tableQueries {
-	args := []any{table}
-
 	return tableQueries{
-		columns: schemaQuery{
-			text: `SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid`,
-			args: args,
-		},
-		indexes: schemaQuery{
-			text: `SELECT il.name AS index_name, ii.name AS column_name, il."unique", ii.seqno
-FROM pragma_index_list(?) il JOIN pragma_index_info(il.name) ii ORDER BY il.name, ii.seqno`,
-			args: args,
-		},
-		foreignKeys: schemaQuery{
-			text: `SELECT "from" AS column_name, "table" AS referenced_table, "to" AS referenced_column
-FROM pragma_foreign_key_list(?) ORDER BY id, seq`,
-			args: args,
-		},
+		columns: orm.FromRaw("pragma_table_info(?)", table).
+			Select("name", "type", "notnull", "dflt_value", "pk").
+			OrderBy("cid"),
+		indexes: orm.FromRaw("pragma_index_list(?) il JOIN pragma_index_info(il.name) ii", table).
+			SelectRaw("il.name AS index_name").
+			SelectRaw("ii.name AS column_name").
+			SelectRaw(`il."unique"`).
+			SelectRaw("ii.seqno").
+			OrderBy("il.name").OrderBy("ii.seqno"),
+		foreignKeys: orm.FromRaw("pragma_foreign_key_list(?)", table).
+			SelectRaw(`"from" AS column_name`).
+			SelectRaw(`"table" AS referenced_table`).
+			SelectRaw(`"to" AS referenced_column`).
+			OrderBy("id").OrderBy("seq"),
 	}
 }
 
 func describeTableQueries(driver dbconn.Driver, schema, table string) tableQueries {
-	switch driver {
-	case dbconn.MySQL:
+	if driver == dbconn.MySQL {
 		return mysqlTableQueries(schema, table)
-	case dbconn.PgSQL:
-		return pgsqlTableQueries(schema, table)
-	case dbconn.SQLite:
-		return sqliteTableQueries(table)
-	default:
-		// dbconn.Open only hands out the drivers above.
-		empty := schemaQuery{text: "", args: nil}
-
-		return tableQueries{columns: empty, indexes: empty, foreignKeys: empty}
 	}
+
+	if driver == dbconn.PgSQL {
+		return pgsqlTableQueries(schema, table)
+	}
+
+	return sqliteTableQueries(table)
 }
 
 // describeTable returns columns, indexes, and foreign keys for one table.
@@ -227,14 +212,14 @@ func describeTable(ctx context.Context, sqlDB *dbconn.DB, table string) (tableDe
 
 	for _, part := range []struct {
 		name  string
-		query schemaQuery
+		query orm.RowQuery
 		into  *[]dbconn.Record
 	}{
 		{name: "columns", query: queries.columns, into: &detail.Columns},
 		{name: "indexes", query: queries.indexes, into: &detail.Indexes},
 		{name: "foreign keys", query: queries.foreignKeys, into: &detail.ForeignKeys},
 	} {
-		rows, err := dbconn.Query(ctx, sqlDB, part.query.text, part.query.args...)
+		rows, err := sqlDB.Select(ctx, part.query)
 		if err != nil {
 			return tableDetail{}, fmt.Errorf("read the %s of %s: %w", part.name, table, err)
 		}

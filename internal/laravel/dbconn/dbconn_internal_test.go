@@ -12,33 +12,6 @@ import (
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
 )
 
-func TestRebind(t *testing.T) {
-	t.Parallel()
-
-	got := PgSQL.Rebind("SELECT id FROM t WHERE a = ? AND b = ?")
-
-	want := "SELECT id FROM t WHERE a = $1 AND b = $2"
-	if got != want {
-		t.Errorf("rebind pgsql: got %q want %q", got, want)
-	}
-
-	if g := MySQL.Rebind("a = ?"); g != "a = ?" {
-		t.Errorf("rebind mysql should be unchanged, got %q", g)
-	}
-}
-
-func TestQuoteIdent(t *testing.T) {
-	t.Parallel()
-
-	if got := MySQL.QuoteIdent("we`ird"); got != "`we``ird`" {
-		t.Errorf("mysql QuoteIdent = %s", got)
-	}
-
-	if got := PgSQL.QuoteIdent(`we"ird`); got != `"we""ird"` {
-		t.Errorf("pgsql QuoteIdent = %s", got)
-	}
-}
-
 // A fresh app with the default sqlite connection has no database file yet;
 // opening it creates one (directory included) instead of failing.
 func TestOpenCreatesMissingSQLiteFile(t *testing.T) {

@@ -142,7 +142,7 @@ type Page[T any] struct {
 	// More tells that rows follow these.
 	More bool
 	// After is the position that follows the first shown of Rows.
-	After func(shown int) any
+	After func(shown uint64) any
 	// Answer is the answer that shows rows.
 	Answer func(rows []T) Result
 }
@@ -164,7 +164,7 @@ func Paged[T any](paging Paging, page Page[T]) Result {
 			return answer
 		}
 
-		next, err := paging.next(page.After(shown))
+		next, err := paging.next(page.After(uint64(len(page.Rows[:shown]))))
 		if err != nil {
 			return Refusal("Error: " + err.Error())
 		}

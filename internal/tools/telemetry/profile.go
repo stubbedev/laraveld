@@ -19,6 +19,7 @@ import (
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 	"github.com/stubbedev/laraveld/internal/loosejson"
 	"github.com/stubbedev/laraveld/internal/mcptool"
+	"github.com/stubbedev/laraveld/internal/telescope"
 	"github.com/stubbedev/laraveld/internal/workspace"
 )
 
@@ -242,7 +243,7 @@ func profilePage(source recorder, found []profiled, args profileArgs) mcptool.Re
 
 	return mcptool.Paged(args.Paging, mcptool.Page[profiled]{
 		Rows: shown, More: len(shown) < len(found),
-		After: func(count int) any { return shown[count-1].at },
+		After: func(count uint64) any { return shown[count-1].at },
 		Answer: func(rows []profiled) mcptool.Result {
 			reqs := make([]profileReq, len(rows))
 			for i, row := range rows {
@@ -261,8 +262,8 @@ func profilePage(source recorder, found []profiled, args profileArgs) mcptool.Re
 // telescope_entries (no Clockwork/Debugbar needed): the `request` entry gives
 // timing, and the `query` entries for that batch give the query breakdown + N+1.
 func profileTelescope(ctx context.Context, proj *laravel.Project, args profileArgs) (mcptool.Result, error) {
-	dbConn, err := openTelescope(ctx, proj, args.Connection)
-	if errors.Is(err, errTelescopeUnavailable) {
+	store, err := openTelescope(ctx, proj, args.Connection)
+	if errors.Is(err, telescope.ErrUnavailable) {
 		return telescopeUnavailable(proj), nil
 	}
 
@@ -270,14 +271,14 @@ func profileTelescope(ctx context.Context, proj *laravel.Project, args profileAr
 		return mcptool.Result{}, err
 	}
 
-	defer func() { _ = dbConn.Close() }()
+	defer func() { _ = store.Close() }()
 
 	before, err := mcptool.Resume(args.Paging, newestSequence)
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
 	}
 
-	reqs, err := telescopeRequestProfiles(ctx, dbConn, projectDialects(ctx, proj), before, args.Limit+1)
+	reqs, err := telescopeRequestProfiles(ctx, store, projectDialects(ctx, proj), before, args.Limit+1)
 	if err != nil {
 		return mcptool.Result{}, err
 	}
@@ -293,50 +294,45 @@ func profileTelescope(ctx context.Context, proj *laravel.Project, args profileAr
 // before down, and attaches each one's query breakdown. Empty when Telescope has recorded no requests yet.
 func telescopeRequestProfiles(
 	ctx context.Context,
-	dbConn *dbconn.DB,
+	store *telescope.Store,
 	dialects dialectFunc,
-	before int64,
+	before uint64,
 	limit int,
 ) ([]profiled, error) {
-	older, qargs := "", []any{limit}
-	if before != newestSequence {
-		older, qargs = " AND sequence < ?", []any{before, limit}
-	}
+	filter := telescope.Filter{Before: before, Type: kindRequests.column(), Batch: "", Since: "", Tags: nil}
 
-	reqRows, err := dbconn.Query(ctx, dbConn, dbConn.Driver.Rebind(
-		"SELECT batch_id, content, sequence FROM telescope_entries WHERE type = 'request'"+older+
-			" ORDER BY sequence DESC LIMIT ?"), qargs...)
+	requests, err := store.Newest(ctx, filter, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list the recorded requests: %w", err)
+		return nil, err //nolint:wrapcheck // the store says what it was reading
 	}
 
-	if len(reqRows.Values) == 0 {
+	if len(requests) == 0 {
 		return nil, nil
 	}
 
-	batches := make([]string, len(reqRows.Values))
-	for i, row := range reqRows.Values {
-		batches[i] = fmt.Sprint(row[0])
+	batches := make([]string, len(requests))
+	for i, request := range requests {
+		batches[i] = request.BatchID
 	}
 
-	raws, err := telescopeBatchQueries(ctx, dbConn, batches)
+	raws, err := telescopeBatchQueries(ctx, store, batches)
 	if err != nil {
 		return nil, err
 	}
 
-	reqs := make([]profiled, 0, len(batches))
-	for idx, row := range reqRows.Values {
-		batch := batches[idx]
-		content := loosejson.Map(loosejson.Decode(fmt.Sprint(row[1])))
-		reqs = append(reqs, profiled{at: dbconn.Integer(row[2]), req: profileReq{
+	reqs := make([]profiled, len(requests))
+
+	for i, request := range requests {
+		content := loosejson.Map(loosejson.Decode(request.Content))
+		reqs[i] = profiled{at: request.Sequence, req: profileReq{
 			Source:     sourceTelescope,
-			ID:         batch,
+			ID:         request.BatchID,
 			Method:     laravel.PHPString(content["method"]),
 			URI:        laravel.PHPString(content["uri"]),
 			Status:     content["response_status"],
 			DurationMs: loosejson.Float(content["duration"]),
-			Queries:    summarizeQueries(raws[batch], dialects),
-		}})
+			Queries:    summarizeQueries(raws[request.BatchID], dialects),
+		}}
 	}
 
 	return reqs, nil
@@ -344,27 +340,19 @@ func telescopeRequestProfiles(
 
 // telescopeBatchQueries pulls every query for the given batches in one go,
 // grouped per batch (= per request).
-func telescopeBatchQueries(ctx context.Context, dbConn *dbconn.DB, batches []string) (map[string][]rawQuery, error) {
-	qargs := make([]any, len(batches))
-	for i, batch := range batches {
-		qargs[i] = batch
-	}
-
-	qRows, err := dbconn.Query(ctx, dbConn, dbConn.Driver.Rebind(
-		"SELECT batch_id, content FROM telescope_entries WHERE type = 'query' AND batch_id IN ("+dbconn.Placeholders(
-			len(batches),
-		)+")",
-	), qargs...)
+func telescopeBatchQueries(
+	ctx context.Context, store *telescope.Store, batches []string,
+) (map[string][]rawQuery, error) {
+	queries, err := store.InBatches(ctx, kindQueries.column(), batches)
 	if err != nil {
-		return nil, fmt.Errorf("read the queries of the recorded requests: %w", err)
+		return nil, err //nolint:wrapcheck // the store says what it was reading
 	}
 
 	raws := map[string][]rawQuery{}
 
-	for _, row := range qRows.Values {
-		batch := fmt.Sprint(row[0])
-		content := loosejson.Map(loosejson.Decode(fmt.Sprint(row[1])))
-		raws[batch] = append(raws[batch], rawQuery{
+	for _, query := range queries {
+		content := loosejson.Map(loosejson.Decode(query.Content))
+		raws[query.BatchID] = append(raws[query.BatchID], rawQuery{
 			sql:        laravel.PHPString(content["sql"]),
 			ms:         loosejson.Float(content["time"]), // telescope time is ms
 			connection: laravel.PHPString(content[laravel.ConnectionKey]),

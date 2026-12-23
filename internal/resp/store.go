@@ -95,7 +95,7 @@ func execResults(replies []Reply, cmds int) ([]any, error) {
 func DBSize(ctx context.Context, store Store) (int64, error) {
 	var total int64
 
-	err := onPrimaries(ctx, store, 0, func(_ int, conn *Conn) (bool, error) {
+	err := onPrimaries(ctx, store, 0, func(_ uint64, conn *Conn) (bool, error) {
 		size, err := conn.Int(ctx, CommandDBSize)
 		total += size
 
@@ -111,7 +111,7 @@ func DBSize(ctx context.Context, store Store) (int64, error) {
 func Scan(ctx context.Context, store Store, pattern string, after ScannedKey, limit int) ([]ScannedKey, error) {
 	keys := make([]ScannedKey, 0, limit)
 
-	err := onPrimaries(ctx, store, after.Primary, func(index int, conn *Conn) (bool, error) {
+	err := onPrimaries(ctx, store, after.Primary, func(index uint64, conn *Conn) (bool, error) {
 		start := after
 		if index != after.Primary {
 			start = ScannedKey{Key: "", Primary: index, Cursor: "", Skip: 0}
@@ -128,13 +128,18 @@ func Scan(ctx context.Context, store Store, pattern string, after ScannedKey, li
 
 // onPrimaries calls each on a connection to each primary of store from the
 // one with index first on, in order, until it reports it is done or fails.
-func onPrimaries(ctx context.Context, store Store, first int, each func(index int, conn *Conn) (bool, error)) error {
+func onPrimaries(
+	ctx context.Context,
+	store Store,
+	first uint64,
+	each func(index uint64, conn *Conn) (bool, error),
+) error {
 	primaries, err := store.Primaries(ctx)
 	if err != nil {
 		return fmt.Errorf("find the redis primaries: %w", err)
 	}
 
-	for index := first; index < len(primaries); index++ {
+	for index := first; index < uint64(len(primaries)); index++ {
 		target := primaries[index]
 
 		conn, err := Dial(ctx, target)

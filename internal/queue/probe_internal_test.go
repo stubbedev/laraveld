@@ -389,7 +389,17 @@ func sqliteJobs(t *testing.T, jobs ...job) (string, *sql.DB) {
 		}
 	}
 
-	insertJobs(t, jobsDB, dbconn.SQLite, jobs)
+	conn, err := jobsDB.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	insertJobs(t, conn, dbconn.SQLite, jobs)
+
+	err = conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	return path, jobsDB
 }
@@ -485,12 +495,15 @@ func TestDatabaseDepthsIsOneStatementForAllQueues(t *testing.T) {
 func TestDatabaseDepthQueryUsesJobsQueueIndex(t *testing.T) {
 	t.Parallel()
 
-	_, db := sqliteJobs(t)
+	_, jobsDB := sqliteJobs(t)
 	queues := []string{testQueue, testOtherQueue, testEmptyQueue}
 
-	rows, err := db.QueryContext(t.Context(),
-		"EXPLAIN QUERY PLAN "+depthQuery(dbconn.SQLite, defaultJobsTable, len(queues)),
-		depthQueryArgs(queues, testCutoffs(), testTime())...)
+	query, args, err := dbconn.SQLite.SQL(depthQuery(defaultJobsTable, queues, testCutoffs(), testTime()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := jobsDB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}

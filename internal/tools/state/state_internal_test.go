@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stubbedev/storm/orm"
+
 	"github.com/stubbedev/laraveld/internal/beanstalk/beanstalktest"
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
@@ -666,46 +668,46 @@ func stateQueryPlanCases(t *testing.T) []stateQueryPlanCase {
 
 	store := cacheStore{name: testCacheTable, config: map[string]any{laravel.TableKey: testCacheTable}}
 
-	count, err := countQuery(dbconn.SQLite, testFailedTable, failedRead.order, stateFailedCountLimit)
+	count, countArgs, err := dbconn.SQLite.CountSQL(stateFailedCountLimit, failedRead.keys(testFailedTable))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	jobs, jobsArgs := waitingQuery(dbconn.SQLite, testJobsTable, waitingRead{
+	jobs := sqliteStatement(t, waitingQuery(testJobsTable, waitingRead{
 		proj: nil, conn: queue.Connection{}, names: []string{testDefaultQueue, testOtherQueue},
 		from: jobPosition{Queue: 0, After: 1}, limit: stateListed,
-	})
+	}))
 	cacheIndex := testCacheTable + " USING INDEX sqlite_autoindex_" + testCacheTable + "_1"
 
 	return []stateQueryPlanCase{
 		{
 			name:   "jobs",
-			query:  statement{text: jobs, args: jobsArgs},
-			search: sqliteSearch + "jobs_table USING INDEX " + jobsQueueIndex + " (queue=? AND rowid>?)",
+			query:  jobs,
+			search: sqliteSearch + testJobsTable + " USING INDEX " + jobsQueueIndex + " (queue=? AND rowid>?)",
 		},
 		{
 			name:   "failed jobs",
-			query:  sqliteSampleQuery(t, testFailedTable, failedRead),
+			query:  sqliteStatement(t, failedRead.rows(testFailedTable)),
 			search: sqliteSearch + testFailedTable + " USING INTEGER PRIMARY KEY (rowid<?)",
 		},
 		{
 			name:   "failed jobs count",
-			query:  statement{text: count, args: nil},
+			query:  statement{text: count, args: countArgs},
 			search: sqliteScan + testFailedTable,
 		},
 		{
 			name:   "first cache entries",
-			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheRead(store, "", stateListed)),
+			query:  sqliteStatement(t, databaseCacheRead(store, "", stateListed).rows(testCacheTable)),
 			search: sqliteScan + cacheIndex,
 		},
 		{
 			name:   "further cache entries",
-			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheRead(store, "key", stateListed)),
+			query:  sqliteStatement(t, databaseCacheRead(store, "key", stateListed).rows(testCacheTable)),
 			search: sqliteSearch + cacheIndex + " (key>?)",
 		},
 		{
 			name:   "cache lookup",
-			query:  sqliteSampleQuery(t, testCacheTable, databaseCacheLookupRead(store, []string{"app_key", "key"})),
+			query:  sqliteStatement(t, databaseCacheLookupRead(store, []string{"app_key", "key"}).rows(testCacheTable)),
 			search: sqliteSearch + cacheIndex + " (key=?)",
 		},
 	}
@@ -742,15 +744,15 @@ type statement struct {
 	args []any
 }
 
-func sqliteSampleQuery(t *testing.T, table string, read tableRead) statement {
+func sqliteStatement(t *testing.T, query orm.RowQuery) statement {
 	t.Helper()
 
-	query, args, err := sampleQuery(dbconn.SQLite, table, read)
+	text, args, err := dbconn.SQLite.SQL(query)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	return statement{text: query, args: args}
+	return statement{text: text, args: args}
 }
 
 func sqlitePlan(t *testing.T, sqlDB *sql.DB, query statement) []string {

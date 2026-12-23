@@ -17,7 +17,7 @@ type listing struct {
 	// more tells that rows follow these, and after is the position that
 	// follows the row with an index.
 	more  bool
-	after func(row int) any
+	after func(row uint64) any
 }
 
 // unlisted is answer without a list.
@@ -29,9 +29,9 @@ func unlisted(answer map[string]any) listing {
 // which the ones past limit only tell that more follow; after is the position
 // that follows one.
 func listed[T any](
-	answer map[string]any, key string, found []T, limit int, show, after func(T) any,
+	answer map[string]any, key string, found []T, limit uint32, show, after func(T) any,
 ) listing {
-	page := found[:min(len(found), limit)]
+	page := found[:min(len(found), int(limit))]
 	rows := make([]any, len(page))
 
 	for i, row := range page {
@@ -39,8 +39,8 @@ func listed[T any](
 	}
 
 	return listing{
-		answer: answer, key: key, rows: rows, more: len(found) > limit,
-		after: func(row int) any { return after(page[row]) },
+		answer: answer, key: key, rows: rows, more: len(found) > int(limit),
+		after: func(row uint64) any { return after(page[row]) },
 	}
 }
 
@@ -64,7 +64,7 @@ func (l listing) result(paging mcptool.Paging) mcptool.Result {
 
 	return mcptool.Paged(paging, mcptool.Page[any]{
 		Rows: l.rows, More: l.more,
-		After:  func(shown int) any { return l.after(shown - 1) },
+		After:  func(shown uint64) any { return l.after(shown - 1) },
 		Answer: func(rows []any) mcptool.Result { return mcptool.Data(l.showing(rows)) },
 	})
 }

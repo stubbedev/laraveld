@@ -33,7 +33,7 @@ func Query(ctx context.Context, db Queryer, query string, args ...any) (*Rows, e
 
 // Window is which rows of a result to read: Limit rows after the first Skip.
 type Window struct {
-	Skip  int
+	Skip  uint64
 	Limit int
 }
 
@@ -56,7 +56,7 @@ func readRows(ctx context.Context, db Queryer, window Window, query string, args
 
 	res := &Rows{Columns: columnNames(types), Values: nil, More: false}
 
-	for skipped := 0; skipped < window.Skip && rows.Next(); skipped++ {
+	for skipped := uint64(0); skipped < window.Skip && rows.Next(); skipped++ {
 		continue
 	}
 
@@ -203,9 +203,10 @@ func (r Record) MarshalJSON() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// Integer is the value of an integer column as a driver returned it.
-func Integer(value any) int64 {
-	number, _ := strconv.ParseInt(fmt.Sprint(value), 10, 64)
+// Unsigned is the value of an integer column that holds no negative one, as a
+// driver returned it.
+func Unsigned(value any) uint64 {
+	number, _ := strconv.ParseUint(fmt.Sprint(value), 10, 64)
 
 	return number
 }

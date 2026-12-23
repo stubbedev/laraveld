@@ -67,7 +67,7 @@ func stateQueue(ctx context.Context, reader queueReader, args stateArgs) (listin
 type jobList struct {
 	queues string
 	from   jobPosition
-	limit  int
+	limit  uint32
 }
 
 // routes is the state of the one connection resolved runs on, or,
@@ -108,7 +108,7 @@ func (r queueReader) route(ctx context.Context, route queue.Route, jobs jobList)
 }
 
 // latestFailed is the position of the failed jobs that starts at the latest.
-const latestFailed int64 = 0
+const latestFailed uint64 = 0
 
 // stateFailed is the failed jobs, a page of them after args' cursor.
 func stateFailed(ctx context.Context, proj *laravel.Project, args stateArgs) (listing, error) {
@@ -122,7 +122,7 @@ func stateFailed(ctx context.Context, proj *laravel.Project, args stateArgs) (li
 
 // stateFailedJobs is the count of the failed jobs, up to
 // stateFailedCountLimit, and the latest limit of them before the ID before.
-func stateFailedJobs(ctx context.Context, proj *laravel.Project, before int64, limit int) (listing, error) {
+func stateFailedJobs(ctx context.Context, proj *laravel.Project, before uint64, limit uint32) (listing, error) {
 	read, err := failedJobsRead(proj.ConfigMap(failedJobsConfigKey), before, limit+1)
 	if err != nil {
 		return listing{}, err
@@ -134,9 +134,13 @@ func stateFailedJobs(ctx context.Context, proj *laravel.Project, before int64, l
 	}
 	defer func() { _ = sqlDB.Close() }()
 
-	count, err := countRows(ctx, sqlDB, table, read.order, stateFailedCountLimit)
+	count, err := sqlDB.CountUpTo(
+		ctx,
+		stateFailedCountLimit,
+		read.keys(table),
+	)
 	if err != nil {
-		return listing{}, err
+		return listing{}, fmt.Errorf("count the failed jobs in %s: %w", table, err)
 	}
 
 	res, err := sampleRows(ctx, sqlDB, table, read)
@@ -145,7 +149,7 @@ func stateFailedJobs(ctx context.Context, proj *laravel.Project, before int64, l
 	}
 
 	return listed(
-		map[string]any{stateKeyFailed: count.rows, stateKeyFailedCapped: count.capped},
+		map[string]any{stateKeyFailed: count.Rows, stateKeyFailedCapped: count.Capped},
 		stateKeyFailedSample, rowsToMaps(res), limit, decodePayload,
 		func(row map[string]any) any { return idOf(row) },
 	), nil
@@ -157,7 +161,7 @@ func stateFailedJobs(ctx context.Context, proj *laravel.Project, before int64, l
 // the null, file and dynamodb drivers, else the database table queue.failed
 // names, on its database connection (the default one when unset). It reads up
 // to limit jobs, the latest first, before the ID before.
-func failedJobsRead(config map[string]any, before int64, limit int) (tableRead, error) {
+func failedJobsRead(config map[string]any, before uint64, limit uint32) (tableRead, error) {
 	rawDriver, hasDriver := config[laravel.DriverKey]
 	driver := failedDriver(laravel.PHPString(rawDriver))
 	table := laravel.PHPString(config[laravel.TableKey])

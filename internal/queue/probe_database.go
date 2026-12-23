@@ -6,8 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
+
+	"github.com/stubbedev/storm/orm"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
@@ -63,10 +64,12 @@ func (d *databaseProbe) Depths(ctx context.Context, queues []string, now time.Ti
 		return []Depth{}, nil
 	}
 
-	rows, err := d.db.QueryContext(
-		ctx,
-		depthQuery(d.driver, d.table, len(queues)),
-		depthQueryArgs(queues, d.cut, now)...)
+	query, args, err := d.driver.SQL(depthQuery(d.table, queues, d.cut, now))
+	if err != nil {
+		return nil, fmt.Errorf("count jobs in %s: %w", d.table, err)
+	}
+
+	rows, err := d.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("count jobs in %s: %w", d.table, err)
 	}
@@ -89,40 +92,29 @@ func (d *databaseProbe) Close() error {
 	return nil
 }
 
-// depthQueryArgsPerQueue is how many parameters depthQuery binds for each
-// queue: now, expiredBy, liveAfter, now, the queue.
-const depthQueryArgsPerQueue = 5
-
-// depthQueryArgs binds depthQuery's parameters for queues.
-func depthQueryArgs(queues []string, cut cutoffs, now time.Time) []any {
-	args := make([]any, 0, len(queues)*depthQueryArgsPerQueue)
-
-	for _, queue := range queues {
-		args = append(args, now.Unix(), cut.expiredBy(now), cut.liveAfter(now), now.Unix(), queue)
-	}
-
-	return args
-}
-
 // depthQuery counts, per queue, the rows a worker could take now (available
 // and due, or reserved at or before expiredBy), the rows reserved after
 // liveAfter, and the available rows not due yet. Each queue is its own
 // UNION ALL branch with an equality on queue, so every branch reads only its
 // queue's rows through jobs_queue_index.
-func depthQuery(driver dbconn.Driver, table string, queues int) string {
-	queue := driver.QuoteIdent("queue")
-	reservedAt := driver.QuoteIdent("reserved_at")
-	availableAt := driver.QuoteIdent("available_at")
-	branch := "SELECT " + queue + "," +
-		" COUNT(CASE WHEN (" + reservedAt + " IS NULL AND " + availableAt + " <= ?)" +
-		" OR " + reservedAt + " <= ? THEN 1 END)," +
-		" COUNT(CASE WHEN " + reservedAt + " > ? THEN 1 END)," +
-		" COUNT(CASE WHEN " + reservedAt + " IS NULL AND " + availableAt + " > ? THEN 1 END)" +
-		" FROM " + driver.QuoteIdent(table) +
-		" WHERE " + queue + " = ?" +
-		" GROUP BY " + queue
+func depthQuery(table string, queues []string, cut cutoffs, now time.Time) orm.RowQuery {
+	branch := func(queue string) orm.RowQuery {
+		return orm.From(table).
+			Select("queue").
+			SelectRaw("COUNT(CASE WHEN (reserved_at IS NULL AND available_at <= ?) OR reserved_at <= ? THEN 1 END)",
+				now.Unix(), cut.expiredBy(now)).
+			SelectRaw("COUNT(CASE WHEN reserved_at > ? THEN 1 END)", cut.liveAfter(now)).
+			SelectRaw("COUNT(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 END)", now.Unix()).
+			Where("queue", orm.Eq, queue).
+			GroupBy("queue")
+	}
 
-	return driver.Rebind(strings.Repeat(branch+" UNION ALL ", queues-1) + branch)
+	query := branch(queues[0])
+	for _, queue := range queues[1:] {
+		query = query.UnionAll(branch(queue))
+	}
+
+	return query
 }
 
 func scanDepths(rows *sql.Rows) (map[string]Depth, error) {

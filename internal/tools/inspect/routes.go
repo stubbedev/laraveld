@@ -94,7 +94,7 @@ func (l *routeLister) routes(ctx context.Context, proj *laravel.Project, args ro
 		return mcptool.Result{}, err
 	}
 
-	skip, err := mcptool.Resume(args.Paging, 0)
+	skip, err := mcptool.Resume(args.Paging, uint64(0))
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
 	}
@@ -107,13 +107,13 @@ func (l *routeLister) routes(ctx context.Context, proj *laravel.Project, args ro
 		}
 	}
 
-	rest := matching[min(skip, len(matching)):]
+	rest := matching[min(skip, uint64(len(matching))):]
 	shown := rest[:min(len(rest), args.Limit)]
 	locateActions(proj, shown)
 
 	return mcptool.Paged(args.Paging, mcptool.Page[guardedRoute]{
 		Rows: shown, More: len(shown) < len(rest),
-		After: func(shown int) any { return skip + shown },
+		After: func(shown uint64) any { return skip + shown },
 		Answer: func(rows []guardedRoute) mcptool.Result {
 			return mcptool.Data(routesAnswer{Total: len(matching), Routes: args.columns(rows)})
 		},

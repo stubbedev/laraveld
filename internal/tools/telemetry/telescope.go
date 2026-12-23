@@ -3,7 +3,6 @@ package telemetry
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,8 +10,8 @@ import (
 	"time"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
-	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 	"github.com/stubbedev/laraveld/internal/mcptool"
+	"github.com/stubbedev/laraveld/internal/telescope"
 	"github.com/stubbedev/laraveld/internal/workspace"
 )
 
@@ -23,8 +22,6 @@ const (
 	// app's threshold.
 	telescopeSlowTag = "slow"
 )
-
-var errTelescopeUnavailable = errors.New("telescope_entries table not found")
 
 // entryKind is a kind of Telescope entry, as the tool names it.
 type entryKind string
@@ -116,8 +113,8 @@ type telescopeArgs struct {
 }
 
 func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args telescopeArgs) (mcptool.Result, error) {
-	dbConn, err := openTelescope(ctx, proj, args.Connection)
-	if errors.Is(err, errTelescopeUnavailable) {
+	store, err := openTelescope(ctx, proj, args.Connection)
+	if errors.Is(err, telescope.ErrUnavailable) {
 		return telescopeUnavailable(proj), nil
 	}
 
@@ -125,10 +122,10 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 		return mcptool.Result{}, err
 	}
 
-	defer func() { _ = dbConn.Close() }()
+	defer func() { _ = store.Close() }()
 
 	if args.ID != "" {
-		return telescopeEntryByID(ctx, dbConn, args.ID)
+		return telescopeEntryByID(ctx, store, args.ID)
 	}
 
 	before, err := mcptool.Resume(args.Paging, newestSequence)
@@ -136,28 +133,26 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
 	}
 
-	query, qargs := buildTelescopeQuery(args, before, appTime(proj, r.apps.Now()))
-
-	res, err := dbconn.Query(ctx, dbConn, dbConn.Driver.Rebind(query), qargs...)
+	found, err := store.Newest(ctx, args.filter(before, appTime(proj, r.apps.Now())), args.Limit+1)
 	if err != nil {
-		return mcptool.Result{}, fmt.Errorf("list the Telescope entries: %w", err)
+		return mcptool.Result{}, err //nolint:wrapcheck // the store says what it was reading
 	}
 
-	if len(res.Values) == 0 {
+	if len(found) == 0 {
 		return mcptool.Text("No matching Telescope entries found."), nil
 	}
 
-	entries := make([]telescopeEntry, len(res.Values))
-	for i, row := range res.Values {
-		entries[i] = rowToEntry(row)
+	page := found[:min(len(found), args.Limit)]
+	entries := make([]telescopeEntry, len(page))
+
+	for i, entry := range page {
+		entries[i] = shownEntry(entry)
 		entries[i].Content = outline(entries[i].Content)
 	}
 
-	shown := entries[:min(len(entries), args.Limit)]
-
 	return mcptool.Paged(args.Paging, mcptool.Page[telescopeEntry]{
-		Rows: shown, More: len(shown) < len(entries),
-		After: func(count int) any { return dbconn.Integer(res.Values[count-1][sequenceColumn]) },
+		Rows: entries, More: len(page) < len(found),
+		After: func(count uint64) any { return page[count-1].Sequence },
 		Answer: func(rows []telescopeEntry) mcptool.Result {
 			return mcptool.Data(rows).WithNote("Nested and long content is shortened; pass `id` for an entry's all.")
 		},
@@ -165,7 +160,7 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 }
 
 // newestSequence is the position of a list that starts at the newest entry.
-const newestSequence int64 = 0
+const newestSequence uint64 = 0
 
 // maxOutlined is how much of a text an outline keeps.
 const maxOutlined = 500
@@ -203,29 +198,18 @@ func outlineValue(value any) any {
 	}
 }
 
-// sequenceColumn is the place of sequence in telescopeColumns.
-const sequenceColumn = 5
-
-// telescopeColumns are the columns rowToEntry reads, in its order.
-const telescopeColumns = "uuid, batch_id, type, content, created_at, sequence"
-
-func telescopeEntryByID(ctx context.Context, dbConn *dbconn.DB, entryID string) (mcptool.Result, error) {
-	res, err := dbconn.Query(
-		ctx, dbConn, dbConn.Driver.Rebind("SELECT "+telescopeColumns+" FROM telescope_entries WHERE uuid = ?"), entryID,
-	)
+func telescopeEntryByID(ctx context.Context, store *telescope.Store, uuid string) (mcptool.Result, error) {
+	entry, found, err := store.Find(ctx, uuid)
 	if err != nil {
-		return mcptool.Result{}, fmt.Errorf("read the Telescope entry %s: %w", entryID, err)
+		return mcptool.Result{}, err //nolint:wrapcheck // the store names the entry
 	}
 
-	if len(res.Values) == 0 {
-		return mcptool.Text("No Telescope entry with uuid " + entryID), nil
+	if !found {
+		return mcptool.Text("No Telescope entry with uuid " + uuid), nil
 	}
 
-	return mcptool.Data(rowToEntry(res.Values[0])), nil
+	return mcptool.Data(shownEntry(entry)), nil
 }
-
-// telescopeTimeLayout is how created_at is compared: Laravel's datetime format.
-const telescopeTimeLayout = time.DateTime
 
 // appTime is now in the app's configured timezone (app.timezone), which is
 // the zone Laravel stamps created_at columns in.
@@ -238,72 +222,32 @@ func appTime(p *laravel.Project, now time.Time) time.Time {
 	return now.In(loc)
 }
 
-// buildTelescopeQuery assembles the list query + args for the entries args
-// selects, one more than its limit to tell whether any follow. Entries come from
-// sequence before down; now anchors since_hours, in the zone created_at is
-// stored in.
-func buildTelescopeQuery(args telescopeArgs, before int64, now time.Time) (string, []any) {
-	var (
-		conditions []string
-		qargs      []any
-	)
+// filter selects the entries a asks for from sequence before down; now anchors
+// since_hours, in the zone created_at is stored in.
+func (a telescopeArgs) filter(before uint64, now time.Time) telescope.Filter {
+	filter := telescope.Filter{Before: before, Type: a.Type.column(), Batch: a.RequestID, Since: "", Tags: nil}
 
-	where := func(condition string, value any) {
-		conditions = append(conditions, condition)
-		qargs = append(qargs, value)
+	if a.SinceHours > 0 {
+		filter.Since = telescope.TimestampOf(now.Add(-time.Duration(a.SinceHours) * time.Hour))
 	}
 
-	const tagged = "uuid IN (SELECT entry_uuid FROM telescope_entries_tags WHERE tag = ?)"
-
-	if before != newestSequence {
-		where("sequence < ?", before)
+	if a.Tag != "" {
+		filter.Tags = append(filter.Tags, a.Tag)
 	}
 
-	if args.Type != "" {
-		where("type = ?", args.Type.column())
+	if a.Slow {
+		filter.Tags = append(filter.Tags, telescopeSlowTag)
 	}
 
-	if args.RequestID != "" {
-		where("batch_id = ?", args.RequestID)
-	}
-
-	if args.SinceHours > 0 {
-		where("created_at >= ?", now.Add(-time.Duration(args.SinceHours)*time.Hour).Format(telescopeTimeLayout))
-	}
-
-	if args.Tag != "" {
-		where(tagged, args.Tag)
-	}
-
-	if args.Slow {
-		where(tagged, telescopeSlowTag)
-	}
-
-	query := "SELECT " + telescopeColumns + " FROM telescope_entries"
-	if len(conditions) > 0 {
-		query += " WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	return query + " ORDER BY sequence DESC LIMIT ?", append(qargs, args.Limit+1)
+	return filter
 }
 
 // openTelescope opens the database Telescope writes to, as the connection
-// argument or config/telescope.php name it. It returns an error wrapping
-// errTelescopeUnavailable when that database has no telescope_entries table.
-func openTelescope(ctx context.Context, proj *laravel.Project, connection string) (*dbconn.DB, error) {
-	dbConn, err := dbconn.OpenPinged(ctx, proj, telescopeConn(proj, connection))
-	if err != nil {
-		return nil, fmt.Errorf("open the telescope database: %w", err)
-	}
+// argument or config/telescope.php name it.
+func openTelescope(ctx context.Context, proj *laravel.Project, connection string) (*telescope.Store, error) {
+	configured, _ := proj.LookupConfigString("telescope.storage.database.connection")
 
-	var one int
-
-	err = dbConn.QueryRowContext(ctx, "SELECT 1 FROM telescope_entries LIMIT 1").Scan(&one)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.Join(fmt.Errorf("%w: %w", errTelescopeUnavailable, err), dbConn.Close())
-	}
-
-	return dbConn, nil
+	return telescope.Open(ctx, proj, cmp.Or(connection, configured)) //nolint:wrapcheck // Open says what it opened
 }
 
 func telescopeUnavailable(p *laravel.Project) mcptool.Result {
@@ -319,14 +263,13 @@ func telescopeUnavailable(p *laravel.Project) mcptool.Result {
 	return mcptool.Text(msg)
 }
 
-// rowToEntry reads a row of telescopeColumns.
-func rowToEntry(row []any) telescopeEntry {
+func shownEntry(entry telescope.Entry) telescopeEntry {
 	return telescopeEntry{
-		UUID:      fmt.Sprint(row[0]),
-		RequestID: fmt.Sprint(row[1]),
-		Type:      fmt.Sprint(row[2]),
-		CreatedAt: fmt.Sprint(row[4]),
-		Content:   decodeTelescopeContent(fmt.Sprint(row[3])),
+		UUID:      entry.UUID,
+		RequestID: entry.BatchID,
+		Type:      entry.Type,
+		CreatedAt: string(entry.CreatedAt),
+		Content:   decodeTelescopeContent(entry.Content),
 	}
 }
 
@@ -345,14 +288,6 @@ func decodeTelescopeContent(raw string) any {
 	return raw
 }
 
-// telescopeConn resolves which DB connection holds Telescope's entries: the
-// explicit arg, else config/telescope.php's storage connection (null = default).
-func telescopeConn(p *laravel.Project, connection string) string {
-	configured, _ := p.LookupConfigString("telescope.storage.database.connection")
-
-	return cmp.Or(connection, configured)
-}
-
 type pruneArgs struct {
 	workspace.AppArgs
 	storageArgs
@@ -361,8 +296,8 @@ type pruneArgs struct {
 }
 
 func (r *reader) prune(ctx context.Context, proj *laravel.Project, args pruneArgs) (mcptool.Result, error) {
-	dbConn, err := openTelescope(ctx, proj, args.Connection)
-	if errors.Is(err, errTelescopeUnavailable) {
+	store, err := openTelescope(ctx, proj, args.Connection)
+	if errors.Is(err, telescope.ErrUnavailable) {
 		return telescopeUnavailable(proj), nil
 	}
 
@@ -370,51 +305,14 @@ func (r *reader) prune(ctx context.Context, proj *laravel.Project, args pruneArg
 		return mcptool.Result{}, err
 	}
 
-	defer func() { _ = dbConn.Close() }()
+	defer func() { _ = store.Close() }()
 
-	cutoff := appTime(proj, r.apps.Now()).Add(-time.Duration(args.Hours) * time.Hour).Format(telescopeTimeLayout)
+	cutoff := appTime(proj, r.apps.Now()).Add(-time.Duration(args.Hours) * time.Hour)
 
-	pruned, err := pruneEntries(ctx, dbConn, cutoff)
+	pruned, err := store.Prune(ctx, telescope.TimestampOf(cutoff))
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("prune the Telescope entries, %d are deleted: %w", pruned, err)
 	}
 
 	return mcptool.Text(fmt.Sprintf("Pruned %d Telescope entries older than %d hours.", pruned, args.Hours)), nil
-}
-
-// pruneBatch is how many entries one statement deletes, which bounds how long
-// it holds its locks while the app records.
-const pruneBatch = 1000
-
-// pruneEntries deletes the entries created before cutoff and returns how many
-// it deleted. Their tags go with them, by the foreign key.
-func pruneEntries(ctx context.Context, dbConn *dbconn.DB, cutoff string) (int, error) {
-	oldest := dbConn.Driver.Rebind(
-		"SELECT sequence FROM telescope_entries WHERE created_at < ? ORDER BY created_at, sequence LIMIT ?",
-	)
-
-	for pruned := 0; ; {
-		rows, err := dbconn.Query(ctx, dbConn, oldest, cutoff, pruneBatch)
-		if err != nil {
-			return pruned, fmt.Errorf("find the next entries: %w", err)
-		}
-
-		if len(rows.Values) == 0 {
-			return pruned, nil
-		}
-
-		sequences := make([]any, len(rows.Values))
-		for i, row := range rows.Values {
-			sequences[i] = row[0]
-		}
-
-		_, err = dbConn.ExecContext(ctx, dbConn.Driver.Rebind(
-			"DELETE FROM telescope_entries WHERE sequence IN ("+dbconn.Placeholders(len(sequences))+")",
-		), sequences...)
-		if err != nil {
-			return pruned, fmt.Errorf("delete %d entries: %w", len(sequences), err)
-		}
-
-		pruned += len(sequences)
-	}
 }

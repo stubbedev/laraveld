@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,16 +17,16 @@ import (
 // of File follow it.
 type filePosition struct {
 	File string `json:"file"`
-	End  int64  `json:"end"`
+	End  uint64 `json:"end"`
 }
 
 // endOfFile is the End of a position after everything written.
-const endOfFile int64 = -1
+const endOfFile uint64 = math.MaxUint64
 
 // window is a stretch of a log file that starts at byte start.
 type window struct {
 	file  string
-	start int64
+	start uint64
 	text  string
 }
 
@@ -46,18 +47,21 @@ func readWindow(position filePosition) (window, error) {
 		return none, fmt.Errorf("reading log size: %w", err)
 	}
 
+	size := uint64(info.Size()) //nolint:gosec // G115: no file has a negative size
+
 	end := position.End
 	if end == endOfFile {
-		end = info.Size()
+		end = size
 	}
 
-	if end > info.Size() {
+	if end > size {
 		return none, fmt.Errorf("read %s: %w", position.File, errLogShrunk)
 	}
 
-	start := max(end-maxLogTail, 0)
+	start := end - min(end, maxLogTail)
 
-	data, err := io.ReadAll(io.NewSectionReader(file, start, end-start))
+	//nolint:gosec // G115: the file's size bounds both
+	data, err := io.ReadAll(io.NewSectionReader(file, int64(start), int64(end-start)))
 	if err != nil {
 		return none, fmt.Errorf("reading log tail: %w", err)
 	}
@@ -70,11 +74,11 @@ func readWindow(position filePosition) (window, error) {
 func (w window) lines() []logEntry {
 	var entries []logEntry
 
-	next := 0
+	var next uint64
 
 	for line := range strings.Lines(w.text) {
 		start := next
-		next += len(line)
+		next += uint64(len(line))
 
 		if text := strings.TrimSpace(line); text != "" && (start > 0 || w.start == 0) {
 			entries = append(entries, logEntry{Timestamp: "", Level: "", Channel: "", Message: text, offset: start})
@@ -90,7 +94,7 @@ func (w window) resumeAt(entries []logEntry) filePosition {
 		return filePosition{File: w.file, End: w.start}
 	}
 
-	return filePosition{File: w.file, End: w.start + int64(entries[0].offset)}
+	return filePosition{File: w.file, End: w.start + entries[0].offset}
 }
 
 // page shows the newest of entries, all those of w, that keep accepts. Answer
@@ -119,8 +123,8 @@ func (w window) page(
 	return mcptool.Paged(args.Paging, mcptool.Page[logEntry]{
 		Rows: shown,
 		More: len(shown) < len(kept) || end.End > 0,
-		After: func(count int) any {
-			if count == len(kept) {
+		After: func(count uint64) any {
+			if count == uint64(len(kept)) {
 				return end
 			}
 

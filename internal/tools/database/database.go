@@ -193,7 +193,7 @@ func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.
 			"(SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/PRAGMA)."), nil
 	}
 
-	skip, err := mcptool.Resume(args.Paging, 0)
+	skip, err := mcptool.Resume(args.Paging, uint64(0))
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("resume the query: %w", err)
 	}
@@ -209,7 +209,7 @@ func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.
 
 	return mcptool.Paged(args.Paging, mcptool.Page[dbconn.Record]{
 		Rows: rows.Records(), More: rows.More,
-		After: func(shown int) any { return skip + shown },
+		After: func(shown uint64) any { return skip + shown },
 		Answer: func(records []dbconn.Record) mcptool.Result {
 			return mcptool.Data(queryResult{Count: len(records), Rows: records})
 		},

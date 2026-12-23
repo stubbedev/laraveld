@@ -39,7 +39,7 @@ type stateArgs struct {
 	Store      string `json:"store,omitzero"      jsonschema:"cache: cache store name. Default: config('cache.default')."`
 	Connection string `json:"connection,omitzero" jsonschema:"queue: connection name. Default: the app's own."`
 	Queue      string `json:"queue,omitzero"      jsonschema:"queue: names, comma-separated. Default: the connection's."`
-	Limit      int    `json:"limit,omitzero"      jsonschema:"Most keys or jobs to list."                                 maximum:"500" minimum:"1"`
+	Limit      uint32 `json:"limit,omitzero"      jsonschema:"Most keys or jobs to list."                                 maximum:"500" minimum:"1"`
 }
 
 // Register adds the tool to set.
@@ -151,7 +151,6 @@ const (
 
 var (
 	errUnknownKind         = errors.New("unknown kind")
-	errStateUnsafeName     = errors.New("unsafe")
 	errFailedNotInDatabase = errors.New("failed jobs are not stored in a database")
 	errFailedNoTable       = errors.New("names no failed jobs table")
 	errNoQueueSample       = errors.New("cannot list the waiting jobs of queue driver")

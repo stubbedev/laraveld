@@ -113,17 +113,17 @@ func Register(set *mcptool.Set, apps *workspace.Workspace, site Site) {
 
 // paged is text from the line paging asks for on.
 func paged(text string, paging mcptool.Paging) (mcptool.Result, error) {
-	first, err := mcptool.Resume(paging, 0)
+	first, err := mcptool.Resume(paging, uint64(0))
 	if err != nil {
 		return mcptool.Result{}, fmt.Errorf("resume the search results: %w", err)
 	}
 
 	lines := slices.Collect(strings.Lines(text))
-	first = min(first, len(lines))
+	first = min(first, uint64(len(lines)))
 
 	return mcptool.Paged(paging, mcptool.Page[string]{
 		Rows: lines[first:], More: false,
-		After:  func(shown int) any { return first + shown },
+		After:  func(shown uint64) any { return first + shown },
 		Answer: func(rows []string) mcptool.Result { return mcptool.Text(strings.Join(rows, "")) },
 	}), nil
 }

@@ -32,7 +32,7 @@ type logEntry struct {
 	Message   string `json:"message"`
 
 	// offset is where the entry starts in the text it was parsed from.
-	offset int
+	offset uint64
 }
 
 // parseLogHeader splits an entry's first line into its fields and the start of
@@ -68,11 +68,11 @@ func parseLogEntries(raw string) []logEntry {
 		}
 	}
 
-	next := 0
+	var next uint64
 
 	for line := range strings.Lines(raw) {
 		start := next
-		next += len(line)
+		next += uint64(len(line))
 
 		line = strings.TrimSuffix(line, "\n")
 		if startsEntry(line) {

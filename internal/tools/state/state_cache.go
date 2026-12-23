@@ -108,7 +108,7 @@ func stateCacheRedis(ctx context.Context, proj *laravel.Project, store cacheStor
 		return listing{}, fmt.Errorf("count the keys of the cache's redis: %w", err)
 	}
 
-	keys, err := resp.Scan(ctx, redis, resp.GlobEscape(prefix)+"*", after, args.Limit+1)
+	keys, err := resp.Scan(ctx, redis, resp.GlobEscape(prefix)+"*", after, int(args.Limit)+1)
 	if err != nil {
 		return listing{}, fmt.Errorf("list the keys of the cache's redis: %w", err)
 	}
@@ -191,7 +191,7 @@ func stateCacheDatabase(
 
 // databaseCacheRead is the read of the first limit entries of store's cache
 // table after the key after, by key.
-func databaseCacheRead(store cacheStore, after string, limit int) tableRead {
+func databaseCacheRead(store cacheStore, after string, limit uint32) tableRead {
 	read := tableRead{
 		conn:  laravel.PHPString(store.config[laravel.ConnectionKey]),
 		table: cmp.Or(laravel.PHPString(store.config[laravel.TableKey]), stateDefaultName),
@@ -209,7 +209,7 @@ func databaseCacheRead(store cacheStore, after string, limit int) tableRead {
 
 // databaseCacheLookupRead is the read of the entries of store with one of keys.
 func databaseCacheLookupRead(store cacheStore, keys []string) tableRead {
-	read := databaseCacheRead(store, "", len(keys))
+	read := databaseCacheRead(store, "", uint32(len(keys))) //nolint:gosec // G115: the few names one entry can have
 	read.oneOf = keys
 
 	return read
