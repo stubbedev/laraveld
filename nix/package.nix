@@ -11,7 +11,7 @@
       laraveld = (pkgs.buildGoModule.override {go = inputs'.devtools.packages.go;}) rec {
         pname = "laraveld";
         # Release-managed: `just sync-flake <version>` rewrites this on a tag bump.
-        version = "2.0.3";
+        version = "2.1.0";
 
         src = lib.fileset.toSource {
           root = ../.;
