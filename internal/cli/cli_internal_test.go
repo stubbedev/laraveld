@@ -253,7 +253,7 @@ func TestNoCommandOnTerminalPrintsHelp(t *testing.T) {
 		t.Fatalf("exit = %d, want %d", got.exit, exitUsage)
 	}
 
-	for _, want := range []string{"Available Commands:", mcpName, versionName, "Error: no command given"} {
+	for _, want := range []string{commandGroups()[0].Title, mcpName, versionName, "Error: no command given"} {
 		if !strings.Contains(got.stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, got.stderr)
 		}

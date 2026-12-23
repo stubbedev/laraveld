@@ -23,10 +23,11 @@ func newRootCmd(env *Env) *cobra.Command {
 	root.Use = version.Name
 	root.Short = "Laravel development tooling and MCP server"
 	root.Long = version.Name + " is tooling for local Laravel development and an MCP server that exposes it.\n\n" +
-		"Without a command and with stdin not a terminal (an MCP client starting it), it serves MCP on stdio\n" +
+		"Without a command and with stdin not a terminal (an MCP client starting it), it serves MCP on stdio " +
 		"as `" + version.Name + " " + mcpName + "` does; --" + httpFlag + " and --" + httpPathFlag +
 		" are accepted here as spellings of `" + version.Name + " " + mcpName + " --" + httpFlag + "`."
-	root.Example = "  " + version.Name + " " + mcpName + "\n" +
+	root.Example = "  " + version.Name + " " + upName + "\n" +
+		"  " + version.Name + " " + statusName + "\n" +
 		"  " + version.Name + " " + mcpName + " --" + httpFlag + "\n" +
 		"  " + version.Name + " --version"
 	root.Version = versionString()
@@ -36,27 +37,25 @@ func newRootCmd(env *Env) *cobra.Command {
 	root.SuggestionsMinimumDistance = suggestionDistance
 	root.PersistentPreRunE = func(*cobra.Command, []string) error { return env.validate() }
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return runWithoutCommand(cmd, env, &serve) }
+	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
+		err := writeHelp(cmd.OutOrStdout(), cmd, env.stdoutStyle())
+		if err != nil {
+			env.Output().report(err, classify(err))
+		}
+	})
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return usageError(cmd, err) })
 
 	env.registerFlags(root.PersistentFlags())
 	serve.register(root.Flags())
 
-	root.AddCommand(newConfigCmd(env))
-	root.AddCommand(newLogsCmd(env))
-	root.AddCommand(newMCPCmd(env))
-	root.AddCommand(newQueueCmd(env))
-	root.AddCommand(newReapCmd(env))
-	root.AddCommand(newWatcherCmd())
-	root.AddCommand(newFrankenPHPShimCmd(env))
-	root.AddCommand(newRestartCmd(env))
-	root.AddCommand(newRunCmd(env))
-	root.AddCommand(newServeCmd(env))
-	root.AddCommand(newStatusCmd(env))
-	root.AddCommand(newStopCmd(env))
-	root.AddCommand(newUpCmd(env))
-	root.AddCommand(newVersionCmd(env))
-	root.AddCommand(newWSCmd(env))
+	root.AddGroup(commandGroups()...)
+	addGrouped(root, runCommands,
+		newUpCmd(env), newServeCmd(env), newQueueCmd(env), newWSCmd(env), newRunCmd(env))
+	addGrouped(root, controlCommands,
+		newStatusCmd(env), newLogsCmd(env), newRestartCmd(env), newStopCmd(env))
+	addGrouped(root, setupCommands, newConfigCmd(env), newMCPCmd(env))
+	root.AddCommand(newVersionCmd(env), newReapCmd(env), newWatcherCmd(), newFrankenPHPShimCmd(env))
 	root.SetHelpCommand(newHelpCmd(env))
 
 	return root
@@ -67,11 +66,9 @@ func runWithoutCommand(cmd *cobra.Command, env *Env, serve *mcpFlags) error {
 		return serve.run(cmd.Context(), env)
 	}
 
-	cmd.SetOut(env.process.stderr)
-
-	err := cmd.Help()
+	err := writeHelp(env.process.stderr, cmd, env.stderrStyle())
 	if err != nil {
-		return fmt.Errorf("print help: %w", err)
+		return err
 	}
 
 	return &UsageError{

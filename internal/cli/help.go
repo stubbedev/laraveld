@@ -169,7 +169,7 @@ func documented(cmd *cobra.Command) []*cobra.Command {
 
 func writeCommand(doc *strings.Builder, cmd *cobra.Command) {
 	doc.WriteString("## " + cmd.CommandPath() + "\n\n")
-	doc.WriteString(markdownText(cmp.Or(cmd.Long, cmd.Short)) + "\n\n")
+	doc.WriteString(markdownText(longOf(cmd)) + "\n\n")
 	doc.WriteString("Usage:\n\n")
 	writeFence(doc, "text", cmd.UseLine())
 
@@ -212,8 +212,12 @@ func writeFence(doc *strings.Builder, lang, body string) {
 }
 
 func flagUsages(flags *pflag.FlagSet) string {
-	return strings.TrimRight(flags.FlagUsagesWrapped(0), "\n")
+	help := newHelpWriter(unstyled())
+
+	return help.definitions(flagDefinitions(flags), 0)
 }
+
+func longOf(cmd *cobra.Command) string { return cmp.Or(cmd.Long, cmd.Short) }
 
 func dedent(text string) string {
 	lines := strings.Split(text, "\n")
