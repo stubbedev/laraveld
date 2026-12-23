@@ -86,6 +86,7 @@ type Project struct {
 	root    string
 	php     []string
 	cache   *Cache
+	envName string
 	envFile string
 	env     environment
 	eval    func() consteval.Options
@@ -117,6 +118,7 @@ func New(root string, opts Options) (*Project, error) {
 		root:    root,
 		php:     php,
 		cache:   cache,
+		envName: opts.EnvName,
 		envFile: SelectEnvFile(root, opts.EnvName, processEnv),
 		env:     environment{process: processEnv, files: nil},
 		eval:    nil,
@@ -456,12 +458,36 @@ func (p *Project) phpunitEnv() (map[string]string, error) {
 	return map[string]string{}, nil
 }
 
+// command runs argv in the project root, under the environment the Project was
+// built for.
 func (p *Project) command(ctx context.Context, argv []string) *exec.Cmd {
 	//nolint:gosec // G204: running the user's configured php in their own app is the point
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = p.root
 
+	if p.envName != "" {
+		cmd.Env = append(cmd.Environ(), p.selectedEnv()...)
+	}
+
 	return cmd
+}
+
+// selectedEnv is what a PHP process has to be told to run under envName:
+// Laravel only finds the env file by itself, not phpunit.xml's entries. A
+// variable the process sets keeps its value.
+func (p *Project) selectedEnv() []string {
+	vars := map[string]string{appEnvKey: p.envName}
+	maps.Copy(vars, p.env.files)
+
+	var out []string
+
+	for _, key := range slices.Sorted(maps.Keys(vars)) {
+		if _, set := p.env.process(key); !set {
+			out = append(out, key+"="+vars[key])
+		}
+	}
+
+	return out
 }
 
 // value is the variable key as env() casts it, and whether it is set; an

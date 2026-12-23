@@ -48,3 +48,31 @@ func TestToolsNameTheInvalidFileOfTheApp(t *testing.T) {
 		).fails(),
 	})
 }
+
+func TestPHPRunsUnderTheEnvOfTheCall(t *testing.T) {
+	t.Parallel()
+
+	php := testfs.Script(t, "php", "#!/bin/sh\necho \"$APP_ENV $DB_DATABASE $MAIL_MAILER\"\n")
+	client := newToolClient(t, laraveltest.Files{
+		devconfig.FileName:                 "php: [" + php + "]\n",
+		laravel.DotEnv:                     "APP_ENV=local\nDB_DATABASE=live\n",
+		laravel.SpecificEnvFile("testing"): "DB_DATABASE=from_file\nMAIL_MAILER=log\n",
+		"phpunit.xml":                      `<phpunit><php><env name="DB_DATABASE" value="from_phpunit"/></php></phpunit>`,
+	})
+
+	client.check(t, map[string]toolCase{
+		"testing": ask("artisan", `{"command": "about", "env": "testing"}`).shows("testing from_phpunit log"),
+		"live":    ask("artisan", `{"command": "about"}`).hides("live", "from_phpunit"),
+	})
+}
+
+func TestEnvIsRefusedWhileTheConfigIsCached(t *testing.T) {
+	t.Parallel()
+
+	newToolClient(t, laraveltest.Files{
+		"bootstrap/cache/config.php": `<?php return ['app' => ['name' => 'Cached']];`,
+	}).check(t, map[string]toolCase{
+		"testing": ask("config", `{"key": "app.name", "env": "testing"}`).shows("config:clear").fails(),
+		"live":    ask("config", `{"key": "app.name"}`).shows("Cached"),
+	})
+}

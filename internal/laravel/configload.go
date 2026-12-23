@@ -47,7 +47,7 @@ func (p *Project) loadConfigLayout() (*configLayout, error) {
 		appFiles: nil, composerDir: "", frameworkDir: "", frameworkNames: nil, packages: nil,
 	}
 
-	cache, cached := p.cachedConfigFile()
+	cache, cached := p.CachedConfigFile()
 	if !cached {
 		return p.loadSourceLayout(layout)
 	}
@@ -116,7 +116,9 @@ func (p *Project) withVendorConfig(layout *configLayout) (*configLayout, error) 
 	return layout, nil
 }
 
-func (p *Project) cachedConfigFile() (string, bool) {
+// CachedConfigFile is the app's cached configuration, when there is one.
+// Laravel then reads every config value from it and ignores the env files.
+func (p *Project) CachedConfigFile() (string, bool) {
 	processOnly := environment{process: p.env.process, files: nil}
 
 	for _, env := range []environment{processOnly, p.env} {

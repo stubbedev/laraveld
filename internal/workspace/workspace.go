@@ -117,8 +117,20 @@ func (w *Workspace) Project(ctx context.Context, req *mcp.CallToolRequest, envNa
 		return nil, err
 	}
 
-	return w.Open(app, cfg.PHP)
+	project, err := w.Open(app, cfg.PHP)
+	if err != nil {
+		return nil, err
+	}
+
+	if cached, isCached := project.CachedConfigFile(); isCached && envName != "" {
+		return nil, fmt.Errorf("%w: env %q would be ignored for %s; run `php artisan config:clear` first",
+			errConfigCached, envName, cached)
+	}
+
+	return project, nil
 }
+
+var errConfigCached = errors.New("the app's config is cached")
 
 // App is a Laravel app at Root under the environment Env, as
 // laravel.Options.EnvName selects it.
