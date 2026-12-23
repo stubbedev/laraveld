@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/mcptool"
@@ -50,8 +50,46 @@ type guardedRoute struct {
 	Middleware []string `json:"middleware"`
 }
 
-func routes(ctx context.Context, proj *laravel.Project, args routesArgs) (mcptool.Result, error) {
-	all, err := routeList(ctx, proj)
+// routeLister lists routes and keeps the list its last first page came from:
+// booting the app for each further page takes a second, and could answer with
+// other routes than the page before.
+type routeLister struct {
+	mu   sync.Mutex
+	last routeSnapshot
+}
+
+// routeSnapshot is every route of the app at root under env.
+type routeSnapshot struct {
+	root string
+	env  string
+	rows []guardedRoute
+}
+
+// list is every route of proj: for a further page those the first came from,
+// if they are still kept.
+func (l *routeLister) list(ctx context.Context, proj *laravel.Project, args routesArgs) ([]guardedRoute, error) {
+	l.mu.Lock()
+	last := l.last
+	l.mu.Unlock()
+
+	if args.Cursor != "" && last.root == proj.Root() && last.env == args.Env {
+		return last.rows, nil
+	}
+
+	rows, err := routeList(ctx, proj)
+	if err != nil {
+		return nil, err
+	}
+
+	l.mu.Lock()
+	l.last = routeSnapshot{root: proj.Root(), env: args.Env, rows: rows}
+	l.mu.Unlock()
+
+	return rows, nil
+}
+
+func (l *routeLister) routes(ctx context.Context, proj *laravel.Project, args routesArgs) (mcptool.Result, error) {
+	all, err := l.list(ctx, proj, args)
 	if err != nil {
 		return mcptool.Result{}, err
 	}
@@ -61,7 +99,14 @@ func routes(ctx context.Context, proj *laravel.Project, args routesArgs) (mcptoo
 		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
 	}
 
-	matching := slices.DeleteFunc(all, func(row guardedRoute) bool { return !args.match(row.route) })
+	var matching []guardedRoute
+
+	for _, row := range all {
+		if args.match(row.route) {
+			matching = append(matching, row)
+		}
+	}
+
 	rest := matching[min(skip, len(matching)):]
 	shown := rest[:min(len(rest), args.Limit)]
 	locateActions(proj, shown)

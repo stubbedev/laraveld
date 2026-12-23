@@ -40,7 +40,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Action:     "",
 		Middleware: false,
 		Limit:      defaultRoutes,
-	}, routes)
+	}, new(routeLister).routes)
 
 	workspace.AddTool(apps, set, mcptool.Spec{
 		Name: "config",

@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stubbedev/laraveld/internal/devconfig"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
 )
 
@@ -141,6 +144,26 @@ func TestRoutePagesHoldEveryRouteOnce(t *testing.T) {
 	if !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("pages = %v, want %v", got, want)
 	}
+}
+
+func TestRoutePagesComeFromOneList(t *testing.T) {
+	t.Parallel()
+
+	client := routesClient(t)
+	first := client.call(t, toolRoutes, `{"limit": 1}`)
+
+	_, next, _ := strings.Cut(first.text, "next_cursor: ")
+	next, _, _ = strings.Cut(next, "\n")
+
+	err := os.WriteFile(filepath.Join(client.root, devconfig.FileName), []byte("php: [/nonexistent/php]\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client.check(t, map[string]toolCase{
+		"further page": ask(toolRoutes, `{"limit": 1, "cursor": "`+next+`"}`).shows("users.show"),
+		"new list":     ask(toolRoutes, `{"limit": 1}`).shows("route:list").fails(),
+	})
 }
 
 func TestProfilePagesHoldEveryRecordingOnce(t *testing.T) {

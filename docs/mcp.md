@@ -126,6 +126,7 @@ the other arguments may not.
 - `logs`: further back in the same file, past the 2 MiB one page looks through.
   With `source=error`, the error before. A page of `source=dev` fails once the
   part dropped the lines it counted from; start over without the cursor.
+- `routes`: the pages come from the list the first one read.
 - `db_query`: runs the query again and skips the rows already shown. That needs
   a unique `ORDER BY` to be reliable; on a large table, continue with
   `WHERE id > <last id>` instead.
