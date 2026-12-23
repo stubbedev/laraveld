@@ -205,9 +205,10 @@ func OpenTail(dir, name string, limit int) (*Tail, []string, error) {
 	return tail, lines, nil
 }
 
-// Follow calls emit with every complete line written to the log from now
-// on, checking for more every interval, until ctx ends or emit fails.
-func (t *Tail) Follow(ctx context.Context, every time.Duration, emit func(string) error) error {
+// Follow calls emit with the complete lines written to the log from now on, all
+// that each check finds at once, checking for more every interval, until ctx
+// ends or emit fails.
+func (t *Tail) Follow(ctx context.Context, every time.Duration, emit func([]string) error) error {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 
@@ -222,8 +223,8 @@ func (t *Tail) Follow(ctx context.Context, every time.Duration, emit func(string
 			return err
 		}
 
-		for _, line := range lines {
-			err = emit(line)
+		if len(lines) > 0 {
+			err = emit(lines)
 			if err != nil {
 				return err
 			}
@@ -274,7 +275,7 @@ func (t *Tail) read() ([]string, error) {
 	}
 }
 
-func (t *Tail) reopen(emit func(string) error) error {
+func (t *Tail) reopen(emit func([]string) error) error {
 	file, err := os.Open(t.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -299,7 +300,7 @@ func (t *Tail) reopen(emit func(string) error) error {
 	return nil
 }
 
-func (t *Tail) emitSkipped(next *os.File, emit func(string) error) error {
+func (t *Tail) emitSkipped(next *os.File, emit func([]string) error) error {
 	rotated := t.path + rotatedSuffix
 
 	file, err := os.Open(rotated) //nolint:gosec // G304: our own log
@@ -325,14 +326,7 @@ func (t *Tail) emitSkipped(next *os.File, emit func(string) error) error {
 		return fmt.Errorf("read %s: %w", rotated, err)
 	}
 
-	for _, line := range splitLines(string(raw)) {
-		err = emit(line)
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return emit(splitLines(string(raw)))
 }
 
 func splitLines(text string) []string {

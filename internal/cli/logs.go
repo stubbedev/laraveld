@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -64,8 +65,26 @@ func newLogWriter(out Output, paint painter, names []string) logWriter {
 	return logWriter{out: out, prefixes: prefixes}
 }
 
-func (w logWriter) write(name, line string) error {
-	return w.out.Line(logLine{Name: name, Line: line, prefix: w.prefixes[name]})
+// write writes lines of the part name in one write.
+func (w logWriter) write(name string, lines []string) error {
+	var text bytes.Buffer
+
+	buffered := w.out
+	buffered.stdout = &text
+
+	for _, line := range lines {
+		err := buffered.Line(logLine{Name: name, Line: line, prefix: w.prefixes[name]})
+		if err != nil {
+			return err
+		}
+	}
+
+	_, err := w.out.stdout.Write(text.Bytes())
+	if err != nil {
+		return fmt.Errorf("write the output of %s: %w", name, err)
+	}
+
+	return nil
 }
 
 func (l logLine) String() string { return l.prefix + l.Line }
@@ -177,11 +196,9 @@ func (f *logsFlags) print(logs logWriter, dir string, names []string) ([]partTai
 
 		tails = append(tails, partTail{name: name, tail: tail})
 
-		for _, line := range lines {
-			err = logs.write(name, line)
-			if err != nil {
-				return nil, errors.Join(err, closeTails(tails))
-			}
+		err = logs.write(name, lines)
+		if err != nil {
+			return nil, errors.Join(err, closeTails(tails))
 		}
 	}
 
@@ -198,11 +215,11 @@ func follow(ctx context.Context, logs logWriter, tails []partTail) error {
 
 	for i, tail := range tails {
 		following.Go(func() {
-			errs[i] = tail.tail.Follow(ctx, followEvery, func(line string) error {
+			errs[i] = tail.tail.Follow(ctx, followEvery, func(lines []string) error {
 				writing.Lock()
 				defer writing.Unlock()
 
-				return logs.write(tail.name, line)
+				return logs.write(tail.name, lines)
 			})
 		})
 	}

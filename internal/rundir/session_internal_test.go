@@ -408,8 +408,10 @@ func followLines(ctx context.Context, tail *Tail, buffer int) <-chan string {
 	got := make(chan string, buffer)
 
 	go func() {
-		_ = tail.Follow(ctx, time.Millisecond, func(line string) error {
-			got <- line
+		_ = tail.Follow(ctx, time.Millisecond, func(lines []string) error {
+			for _, line := range lines {
+				got <- line
+			}
 
 			return nil
 		})
