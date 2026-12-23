@@ -21,9 +21,15 @@ const fakePHPScript = "#!/bin/sh\nprintf '%s' \"$(basename \"$0\") $*\"\n"
 func writeFakePHP(t *testing.T, name string) string {
 	t.Helper()
 
+	return writeScript(t, name, fakePHPScript)
+}
+
+func writeScript(t *testing.T, name, script string) string {
+	t.Helper()
+
 	path := filepath.Join(t.TempDir(), name)
 
-	err := os.WriteFile(path, []byte(fakePHPScript), 0o700) //nolint:gosec // G306: the fake php must be executable
+	err := os.WriteFile(path, []byte(script), 0o700) //nolint:gosec // G306: a script must be executable
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -217,7 +217,7 @@ const serverInstructions = "# laraveld\n" +
 	"`laraveld up` runs (`source=dev`, `name`).\n" +
 	"- `dev_status` / `dev_restart` — what `laraveld up`, `serve`, `queue`, `ws` or `run` runs for the app " +
 	"and in which state, with ports, pids and queue backlogs; restart parts and wait until they run again.\n" +
-	"- `routes` / `config` / `absolute_url` — route, config (secrets redacted), and URL introspection.\n" +
+	"- `routes` / `config` / `absolute_url` — route, config, and URL introspection.\n" +
 	"- `artisan` — run allowlisted read-only artisan commands (about, db:show, migrate:status, " +
 	"queue:failed, …).\n" +
 	"- `docs_search` — search version-matched Laravel-ecosystem docs.\n" +

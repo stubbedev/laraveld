@@ -57,7 +57,7 @@ func projectConfigValue(ctx context.Context, proj *laravel.Project, key string) 
 		return textResult(fmt.Sprintf("config(%q) is not set.", key)), nil
 	}
 
-	res := jsonResult(ctx, redactConfigValue(key, resolved.Value))
+	res := jsonResult(ctx, resolved.Value)
 	if note != "" {
 		res.Content = append(res.Content, contentBlock{Type: contentText, Text: note})
 	}
@@ -119,18 +119,4 @@ func resolveLossyConfig(
 		strings.Join(paths.Files(), ", "),
 		errors.Join(phpErr, pathsErr),
 	)
-}
-
-// redactConfigValue masks secrets (APP_KEY, passwords, API secrets, …) so they
-// never reach the client.
-func redactConfigValue(key string, val any) any {
-	if !isNonEmptyScalar(val) {
-		return redactValue(val)
-	}
-
-	if sensitiveKeyRe.MatchString(lastSegment(key)) {
-		return redacted
-	}
-
-	return val
 }

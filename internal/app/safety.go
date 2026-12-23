@@ -1,56 +1,10 @@
 package app
 
 import (
-	"fmt"
-	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/stubbedev/laraveld/internal/truncate"
 )
-
-// sensitiveKeyRe matches config keys whose values must not be surfaced verbatim
-// (APP_KEY, mail/DB/service passwords, API secrets, tokens, …).
-var sensitiveKeyRe = regexp.MustCompile(
-	`(?i)(password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|^key$|_key$|salt|cipher|signing)`,
-)
-
-const redacted = "********"
-
-// redactValue deep-copies a config value, masking the values of sensitive keys.
-func redactValue(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for k, val := range typed {
-			if sensitiveKeyRe.MatchString(k) && isNonEmptyScalar(val) {
-				out[k] = redacted
-			} else {
-				out[k] = redactValue(val)
-			}
-		}
-
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, val := range typed {
-			out[i] = redactValue(val)
-		}
-
-		return out
-	default:
-		return value
-	}
-}
-
-func isNonEmptyScalar(value any) bool {
-	switch value.(type) {
-	case map[string]any, []any, nil:
-		return false
-	default:
-		return fmt.Sprint(value) != ""
-	}
-}
 
 // maxToolText bounds any single tool result so one fat payload (a Telescope
 // request dump, a huge tinker echo, a giant package list) can't blow the
@@ -67,13 +21,4 @@ func capResult(result toolResult) toolResult {
 	}
 
 	return result
-}
-
-// lastSegment returns the final dotted segment of a config key.
-func lastSegment(key string) string {
-	if _, last, ok := strings.CutLast(key, "."); ok {
-		return last
-	}
-
-	return key
 }

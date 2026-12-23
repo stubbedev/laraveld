@@ -119,7 +119,7 @@
  },
  {
   "name": "db_connections",
-  "description": "Show the app's default database connection (driver, host, port, database, username; password masked), resolved from .env. Pass env=testing to inspect the test database connection.",
+  "description": "List every database connection of config/database.php (driver, host, port, database, credentials) and which one is the default. Pass env=testing to inspect the test database connection.",
   "inputSchema": {
    "type": "object",
    "properties": {

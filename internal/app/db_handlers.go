@@ -31,8 +31,7 @@ func dbConnections(ctx context.Context, req *mcp.CallToolRequest, args map[strin
 	return jsonResult(ctx, connectionsFromEnv(proj)), nil
 }
 
-// connectionsFromConfig lists every connection in config/database.php, with
-// passwords masked; false when the config can't be read.
+// connectionsFromConfig lists every connection in config/database.php; false when the config can't be read.
 func connectionsFromConfig(ctx context.Context, proj *laravel.Project) (map[string]any, bool) {
 	static, err := proj.Config(keyDatabase)
 	if err != nil || !static.Found {
@@ -59,7 +58,7 @@ func connectionsFromConfig(ctx context.Context, proj *laravel.Project) (map[stri
 
 	out := map[string]any{
 		"default":     cfgMap["default"],
-		"connections": maskConnections(asMap(cfgMap["connections"])),
+		"connections": asMap(cfgMap["connections"]),
 	}
 	if note != "" {
 		out[keyNote] = note
@@ -75,35 +74,9 @@ func connectionsFromEnv(proj *laravel.Project) map[string]any {
 
 	return map[string]any{
 		"default":     conn,
-		"connections": maskConnections(map[string]any{conn: settings}),
+		"connections": map[string]any{conn: settings},
 		keyNote:       "config/database.php could not be read; showing the active connection from .env.",
 	}
-}
-
-// maskConnections redacts password fields in each connection map.
-func maskConnections(conns map[string]any) map[string]any {
-	out := make(map[string]any, len(conns))
-	for name, v := range conns {
-		settings, ok := v.(map[string]any)
-		if !ok {
-			out[name] = v
-
-			continue
-		}
-
-		masked := make(map[string]any, len(settings))
-		for k, val := range settings {
-			if k == keyPassword && isNonEmptyScalar(val) {
-				masked[k] = redacted
-			} else {
-				masked[k] = val
-			}
-		}
-
-		out[name] = masked
-	}
-
-	return out
 }
 
 func dbSchema(ctx context.Context, req *mcp.CallToolRequest, args map[string]any) (toolResult, error) {

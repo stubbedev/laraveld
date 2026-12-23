@@ -59,6 +59,5 @@ const (
 const (
 	keyNote     = "note"
 	keyDatabase = "database"
-	keyPassword = "password"
 	keyPath     = "path"
 )
