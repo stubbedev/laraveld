@@ -31,8 +31,15 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, routesArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Path: "", Method: "", Name: "", Action: "",
-		Middleware: false, Limit: defaultRoutes,
+		AppArgs:    workspace.LiveApp(),
+		Rendering:  mcptool.InTOON(),
+		Paging:     mcptool.FirstPage(),
+		Path:       "",
+		Method:     "",
+		Name:       "",
+		Action:     "",
+		Middleware: false,
+		Limit:      defaultRoutes,
 	}, routes)
 
 	workspace.AddTool(apps, set, mcptool.Spec{

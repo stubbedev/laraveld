@@ -47,10 +47,11 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Description: "Run a READ-ONLY SQL query against the app's database and return rows. Use this instead of shelling " +
 			"out to `mysql`/`psql`: it reads the app's own DB config and enforces read-only. Only " +
 			"SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/PRAGMA are allowed; any data-modifying statement is refused. Use this for " +
-			"live data; use `telescope` for historical query telemetry.",
+			"live data; use `telescope` for historical query telemetry. Further pages run the query again, so give it a " +
+			"unique ORDER BY; on a large table continue with WHERE id > the last id instead of `cursor`.",
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
-	}, queryArgs{connectionArgs: anyConnection(), Query: "", Limit: defaultQueryRows}, query)
+	}, queryArgs{connectionArgs: anyConnection(), Paging: mcptool.FirstPage(), Query: "", Limit: defaultQueryRows}, query)
 }
 
 // connectionArgs are the arguments of a tool that opens a connection.
@@ -166,6 +167,7 @@ func schema(ctx context.Context, proj *laravel.Project, args schemaArgs) (mcptoo
 
 type queryArgs struct {
 	connectionArgs
+	mcptool.Paging
 
 	Query string `json:"query"          jsonschema:"A single read-only SQL statement."`
 	Limit int    `json:"limit,omitzero" jsonschema:"Most rows to return."              maximum:"5000" minimum:"1"`
@@ -191,7 +193,12 @@ func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.
 			"(SELECT/SHOW/EXPLAIN/DESCRIBE/WITH/PRAGMA)."), nil
 	}
 
-	rows, err := queryReadOnly(ctx, sqlDB, args.Query, args.Limit)
+	skip, err := mcptool.Resume(args.Paging, 0)
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the query: %w", err)
+	}
+
+	rows, err := queryReadOnly(ctx, sqlDB, args.Query, dbconn.Window{Skip: skip, Limit: args.Limit})
 	if err != nil {
 		return mcptool.Result{}, err
 	}
@@ -200,12 +207,13 @@ func query(ctx context.Context, proj *laravel.Project, args queryArgs) (mcptool.
 		return mcptool.Data(emptyResult{Count: 0, Columns: rows.Columns}), nil
 	}
 
-	result := mcptool.Data(queryResult{Count: len(rows.Values), Rows: rows.Records()})
-	if rows.More {
-		result = result.WithNote(fmt.Sprintf("(first %d rows; the query has more, see `limit`)", args.Limit))
-	}
-
-	return result, nil
+	return mcptool.Paged(args.Paging, mcptool.Page[dbconn.Record]{
+		Rows: rows.Records(), More: rows.More,
+		After: func(shown int) any { return skip + shown },
+		Answer: func(records []dbconn.Record) mcptool.Result {
+			return mcptool.Data(queryResult{Count: len(records), Rows: records})
+		},
+	}), nil
 }
 
 type queryResult struct {

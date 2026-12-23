@@ -48,13 +48,21 @@ func TestQueryWritesTimesAsTheColumnStoresThem(t *testing.T) {
 	}
 }
 
-func TestQueryFirstStopsAtItsLimit(t *testing.T) {
+func TestQueryWindowReadsOnlyItsRows(t *testing.T) {
 	t.Parallel()
 
-	for limit, more := range map[int]bool{1: true, 2: false} {
-		rows, err := QueryFirst(t.Context(), eventsDB(t), limit, eventsQuery)
-		if err != nil || len(rows.Values) != limit || rows.More != more {
-			t.Errorf("first %d = %+v, %v; want more %v", limit, rows, err, more)
+	for window, want := range map[Window]struct {
+		rows int
+		more bool
+	}{
+		{Skip: 0, Limit: 1}: {rows: 1, more: true},
+		{Skip: 0, Limit: 2}: {rows: 2, more: false},
+		{Skip: 1, Limit: 2}: {rows: 1, more: false},
+		{Skip: 5, Limit: 2}: {rows: 0, more: false},
+	} {
+		rows, err := QueryWindow(t.Context(), eventsDB(t), window, eventsQuery)
+		if err != nil || len(rows.Values) != want.rows || rows.More != want.more {
+			t.Errorf("%+v = %+v, %v; want %+v", window, rows, err, want)
 		}
 	}
 }

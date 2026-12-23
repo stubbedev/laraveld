@@ -12,11 +12,14 @@ import (
 	"github.com/stubbedev/laraveld/internal/laravel/dbconn"
 )
 
-// queryReadOnly reads the first limit rows of a db_query statement inside a read-only transaction that is
-// always rolled back, so the database itself backs up checkReadOnlyQuery: MySQL and
-// Postgres reject writes in a READ ONLY transaction, and SQLite (whose driver
-// ignores TxOptions.ReadOnly) gets query_only set on the connection instead.
-func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string, limit int) (*dbconn.Rows, error) {
+// queryReadOnly reads the rows of a db_query statement that are in window,
+// inside a read-only transaction that is always rolled back, so the database
+// itself backs up checkReadOnlyQuery: MySQL and Postgres reject writes in a
+// READ ONLY transaction, and SQLite (whose driver ignores TxOptions.ReadOnly)
+// gets query_only set on the connection instead.
+func queryReadOnly(
+	ctx context.Context, sqlDB *dbconn.DB, query string, window dbconn.Window,
+) (*dbconn.Rows, error) {
 	conn, err := sqlDB.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("acquire database connection: %w", err)
@@ -47,7 +50,7 @@ func queryReadOnly(ctx context.Context, sqlDB *dbconn.DB, query string, limit in
 
 	defer func() { _ = readTx.Rollback() }()
 
-	rows, err := dbconn.QueryFirst(ctx, readTx, limit, query)
+	rows, err := dbconn.QueryWindow(ctx, readTx, window, query)
 	if err != nil {
 		return nil, fmt.Errorf("query the database: %w", err)
 	}

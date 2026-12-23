@@ -28,15 +28,21 @@ type Queryer interface {
 // Query runs an arbitrary SQL query and returns its rows, with NULLs as nil,
 // []byte as strings and times as the database writes them.
 func Query(ctx context.Context, db Queryer, query string, args ...any) (*Rows, error) {
-	return readRows(ctx, db, math.MaxInt, query, args...)
+	return readRows(ctx, db, Window{Skip: 0, Limit: math.MaxInt}, query, args...)
 }
 
-// QueryFirst is Query for the first limit rows.
-func QueryFirst(ctx context.Context, db Queryer, limit int, query string) (*Rows, error) {
-	return readRows(ctx, db, limit, query)
+// Window is which rows of a result to read: Limit rows after the first Skip.
+type Window struct {
+	Skip  int
+	Limit int
 }
 
-func readRows(ctx context.Context, db Queryer, limit int, query string, args ...any) (*Rows, error) {
+// QueryWindow is Query for the rows in window.
+func QueryWindow(ctx context.Context, db Queryer, window Window, query string) (*Rows, error) {
+	return readRows(ctx, db, window, query)
+}
+
+func readRows(ctx context.Context, db Queryer, window Window, query string, args ...any) (*Rows, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("run query: %w", err)
@@ -50,8 +56,12 @@ func readRows(ctx context.Context, db Queryer, limit int, query string, args ...
 
 	res := &Rows{Columns: columnNames(types), Values: nil, More: false}
 
+	for skipped := 0; skipped < window.Skip && rows.Next(); skipped++ {
+		continue
+	}
+
 	for rows.Next() {
-		if len(res.Values) == limit {
+		if len(res.Values) == window.Limit {
 			res.More = true
 
 			break

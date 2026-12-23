@@ -61,7 +61,7 @@ func TestShortenedEntrySaysWhatItLeavesOut(t *testing.T) {
 		"one\ntwo\nthree":                     "one (+2 lines)",
 		strings.Repeat("é", maxListedMessage): strings.Repeat("é", maxListedMessage/2) + "…",
 	} {
-		entry := logEntry{Timestamp: "", Level: "", Channel: "", Message: message}
+		entry := logEntry{Timestamp: "", Level: "", Channel: "", Message: message, offset: 0}
 		if got := entry.shortened().Message; got != want {
 			t.Errorf("shortened %.20q = %q, want %q", message, got, want)
 		}

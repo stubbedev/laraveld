@@ -145,6 +145,7 @@ const serverInstructions = "# laraveld\n" +
 	"waits until the parts run again.\n" +
 	"\n" +
 	"## Notes\n" +
-	"- Lists are shortened and say so. Narrow them with the filters before raising `limit`.\n" +
+	"- A list with more to show ends in a `next_cursor`: repeat the call with it as `cursor` for the next page, or " +
+	"narrow the filters.\n" +
 	"- `db_query` and `artisan` only read. `tinker` can change state.\n" +
 	"- `telescope` is what happened in the past; `state`, `db_query` and `db_schema` are how it is now.\n"

@@ -3,10 +3,12 @@
 package logs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,6 +57,7 @@ func (source) Values() []string {
 type logsArgs struct {
 	workspace.AppArgs
 	mcptool.Rendering
+	mcptool.Paging
 
 	Source source `json:"source,omitzero" jsonschema:"Which log to read."`
 	Name   string `json:"name,omitzero"   jsonschema:"dev: the part, e.g. serve. Default: every part."`
@@ -77,7 +80,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, logsArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(),
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Paging: mcptool.FirstPage(),
 		Source: sourceApp, Name: "", Level: levelDebug, Search: "", Full: false, Limit: defaultLimit,
 	}, reader{apps: apps}.logs)
 }
@@ -85,18 +88,16 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 // reader reads the logs of the workspace's apps.
 type reader struct{ apps *workspace.Workspace }
 
-// appLogPath returns the newest file the app actually logs to. It reads
+// appLogFiles are the files the app logs to, the newest first. It reads
 // config/logging.php to honor a custom LOG_CHANNEL / path (including a `stack`
-// that fans out to single/daily channels); if that can't be resolved it falls
-// back to the default storage/logs/laravel*.log glob.
-func appLogPath(proj *laravel.Project) string {
-	if globs := configuredLogGlobs(proj); len(globs) > 0 {
-		if path := newestMatch(globs); path != "" {
-			return path
-		}
+// that fans out to single/daily channels); if that names no file that exists
+// it falls back to the default storage/logs/laravel*.log glob.
+func appLogFiles(proj *laravel.Project) []string {
+	if files := newestFirst(configuredLogGlobs(proj)); len(files) > 0 {
+		return files
 	}
 
-	return newestMatch([]string{proj.Path(logsDir, "laravel*.log")})
+	return newestFirst([]string{proj.Path(logsDir, "laravel*.log")})
 }
 
 // configuredLogGlobs resolves the default channel from config/logging.php into
@@ -168,26 +169,23 @@ func dailyGlob(path string) string {
 	return strings.TrimSuffix(path, ext) + "-*" + ext
 }
 
-// newestMatch returns the most recently modified file across the given globs,
-// or "" when none exist.
-func newestMatch(globs []string) string {
-	newest, newestNano := "", int64(0)
+// newestFirst are the files globs match, the most recently modified first.
+func newestFirst(globs []string) []string {
+	modified := map[string]int64{}
 
 	for _, glob := range globs {
 		matches, _ := filepath.Glob(glob)
 		for _, match := range matches {
 			info, err := os.Stat(match)
-			if err != nil {
-				continue
-			}
-
-			if modNano := info.ModTime().UnixNano(); newest == "" || modNano >= newestNano {
-				newest, newestNano = match, modNano
+			if err == nil {
+				modified[match] = info.ModTime().UnixNano()
 			}
 		}
 	}
 
-	return newest
+	return slices.SortedFunc(maps.Keys(modified), func(a, b string) int {
+		return cmp.Or(cmp.Compare(modified[b], modified[a]), cmp.Compare(b, a))
+	})
 }
 
 func (r reader) logs(_ context.Context, proj *laravel.Project, args logsArgs) (mcptool.Result, error) {
@@ -208,75 +206,87 @@ func (r reader) logs(_ context.Context, proj *laravel.Project, args logsArgs) (m
 	}
 }
 
-// appLog serves source=app (filtered tail) and source=error (last error-level
-// entry) from the newest application log.
+var errLogGone = errors.New("the log the cursor points into is gone; leave the cursor out to start over")
+
+// appLog serves source=app and source=error (one error-level entry at a time)
+// from the newest application log.
 func appLog(proj *laravel.Project, args logsArgs) (mcptool.Result, error) {
-	path := appLogPath(proj)
-	if path == "" {
+	files := appLogFiles(proj)
+	if len(files) == 0 {
 		return mcptool.Text(
 			"No application log file found (checked config/logging.php and storage/logs/laravel*.log).",
 		), nil
 	}
 
-	raw, err := tailBytes(path, maxLogTail)
+	position, err := mcptool.Resume(args.Paging, filePosition{File: files[0], End: endOfFile})
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the log: %w", err)
+	}
+
+	if !slices.Contains(files, position.File) {
+		return mcptool.Result{}, fmt.Errorf("%w: %s", errLogGone, position.File)
+	}
+
+	read, err := readWindow(position)
 	if err != nil {
 		return mcptool.Result{}, err
 	}
 
-	least := args.Level
+	least, answer := args.Level, args.listing
+
 	if args.Source == sourceError {
+		args.Limit = 1
 		least = levelError
+		answer = func(entries []logEntry) mcptool.Result { return mcptool.Data(entries[0]) }
 	}
 
-	entries := slices.DeleteFunc(parseLogEntries(string(raw)), func(entry logEntry) bool {
-		return !least.admits(entry.Level) || !matching(entry.Message, args.Search)
-	})
-	if len(entries) == 0 {
-		return mcptool.Text(fmt.Sprintf(
-			"No matching log entries in the last %d MiB of %s.", maxLogTail>>mebibyteShift, filepath.Base(path),
-		)), nil
-	}
+	return read.page(args, parseLogEntries(read.text), func(entry logEntry) bool {
+		return least.admits(entry.Level) && matching(entry.Message, args.Search)
+	}, answer), nil
+}
 
-	if args.Source == sourceError {
-		return mcptool.Data(entries[len(entries)-1]), nil
-	}
-
-	entries = lastN(entries, args.Limit)
-
-	if !args.Full {
+// listing shows entries, shortened unless a asks for them in full.
+func (a logsArgs) listing(entries []logEntry) mcptool.Result {
+	if !a.Full {
 		for i, entry := range entries {
 			entries[i] = entry.shortened()
 		}
 	}
 
-	return mcptool.Data(entries), nil
+	return mcptool.Data(entries)
 }
 
 func browserLog(proj *laravel.Project, args logsArgs) (mcptool.Result, error) {
 	path := proj.Path(logsDir, browserLogFile)
 
-	raw, err := tailBytes(path, maxLogTail)
+	position, err := mcptool.Resume(args.Paging, filePosition{File: path, End: endOfFile})
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return mcptool.Text(
-				"No browser log at " + logsDir + "/" + browserLogFile + ". Frontend logging is not set up.",
-			), nil
-		}
+		return mcptool.Result{}, fmt.Errorf("resume the browser log: %w", err)
+	}
 
+	read, err := readWindow(filePosition{File: path, End: position.End})
+	if errors.Is(err, fs.ErrNotExist) {
+		return mcptool.Text(
+			"No browser log at " + logsDir + "/" + browserLogFile + ". Frontend logging is not set up.",
+		), nil
+	}
+
+	if err != nil {
 		return mcptool.Result{}, err
 	}
 
-	text := strings.TrimRight(string(raw), "\n")
-	if text == "" {
+	if read.start == 0 && strings.TrimSpace(read.text) == "" {
 		return mcptool.Text("Browser log is empty."), nil
 	}
 
-	lines := slices.DeleteFunc(strings.Split(text, "\n"), func(line string) bool {
-		return !matching(line, args.Search)
-	})
-	if len(lines) == 0 {
-		return mcptool.Text("No matching lines in the browser log."), nil
-	}
+	return read.page(args, read.lines(), func(entry logEntry) bool {
+		return matching(entry.Message, args.Search)
+	}, func(entries []logEntry) mcptool.Result {
+		lines := make([]string, len(entries))
+		for i, entry := range entries {
+			lines[i] = entry.Message
+		}
 
-	return mcptool.Text(strings.Join(lastN(lines, args.Limit), "\n")), nil
+		return mcptool.Text(strings.Join(lines, "\n"))
+	}), nil
 }

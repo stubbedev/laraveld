@@ -17,7 +17,11 @@ const (
 	toolDBSchema       = "db_schema"
 	toolLogs           = "logs"
 	toolRoutes         = "routes"
+	toolTelescope      = "telescope"
 	toolTelescopePrune = "telescope_prune"
+	sourceBrowser      = "browser"
+	appLogFile         = "storage/logs/laravel.log"
+	browserLogFile     = "storage/logs/browser.log"
 	usersTable         = "users"
 )
 
@@ -118,7 +122,7 @@ func TestDBQueryStopsAtTheRowLimit(t *testing.T) {
 		"truncated": ask(
 			toolDBQuery,
 			`{"query": "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) SELECT i FROM n"}`,
-		).shows("count: 200", "first 200 rows").
+		).shows("count: 200", "next_cursor").
 			hides("201"),
 	})
 }
@@ -133,8 +137,8 @@ func TestLogsReadsEachSource(t *testing.T) {
 	t.Parallel()
 
 	newToolClient(t, laraveltest.Files{
-		"storage/logs/laravel.log": appLogText,
-		"storage/logs/browser.log": "one\ntwo\nthree\n",
+		appLogFile:     appLogText,
+		browserLogFile: "one\ntwo\nthree\n",
 	}).check(t, map[string]toolCase{
 		"newest log": ask(toolLogs, `{}`).shows("[3]{timestamp,level,channel,message}:", "broken (+1 lines)", "last").
 			hides("Broken.php(12)"),
@@ -143,9 +147,9 @@ func TestLogsReadsEachSource(t *testing.T) {
 		"no match":          ask(toolLogs, `{"search": "nope"}`).shows("No matching log entries"),
 		"browser search":    ask(toolLogs, `{"source": "browser", "search": "w"}`).shows("two").hides("one", "three"),
 		"level":             ask(toolLogs, `{"level": "warning"}`).shows("broken").hides("first", "last"),
-		"limit":             ask(toolLogs, `{"limit": 1}`).shows("last").hides("first", "broken"),
+		"last only":         ask(toolLogs, `{"limit": 1}`).shows("last").hides("first", "broken"),
 		"error":             ask(toolLogs, `{"source": "error"}`).shows("broken", "Broken.php(12)").hides("last"),
-		"browser":           ask(toolLogs, `{"source": "browser", "limit": 2}`).shows("two\nthree").hides("one"),
+		sourceBrowser:       ask(toolLogs, `{"source": "browser", "limit": 2}`).shows("two\nthree").hides("one"),
 		"dev without a run": ask(toolLogs, `{"source": "dev"}`).shows("nothing ever ran"),
 		"unknown source":    ask(toolLogs, `{"source": "syslog"}`).shows("source").fails(),
 	})
@@ -160,7 +164,7 @@ func TestLogsFollowsTheConfiguredChannel(t *testing.T) {
     'daily' => ['driver' => 'daily', 'path' => storage_path('logs/acme.log')],
 ]];`,
 		"storage/logs/acme-2026-03-04.log": "[2026-03-04 05:00:00] local.INFO: from acme\n",
-		"storage/logs/laravel.log":         "[2026-03-04 05:00:00] local.INFO: from laravel\n",
+		appLogFile:                         "[2026-03-04 05:00:00] local.INFO: from laravel\n",
 	}).check(t, map[string]toolCase{
 		"daily": ask(toolLogs, `{}`).shows("from acme").hides("from laravel"),
 	})
@@ -170,8 +174,8 @@ func TestLogsSaysWhenThereIsNone(t *testing.T) {
 	t.Parallel()
 
 	newToolClient(t, laraveltest.Files{}).check(t, map[string]toolCase{
-		"no file": ask(toolLogs, `{}`).shows("No application log"),
-		"browser": ask(toolLogs, `{"source": "browser"}`).shows("No browser log"),
+		"no file":     ask(toolLogs, `{}`).shows("No application log"),
+		sourceBrowser: ask(toolLogs, `{"source": "browser"}`).shows("No browser log"),
 	})
 }
 
@@ -220,7 +224,7 @@ func TestRoutesFiltersAndLocatesActions(t *testing.T) {
 		"first": ask(
 			toolRoutes,
 			`{"limit": 1}`,
-		).shows("total: 3", "first 1 routes", "login").
+		).shows("total: 3", "next_cursor", "login").
 			hides("users.show"),
 		"leading slash": ask(toolRoutes, `{"path": "/users"}`).shows("total: 2", "users.show", "api.users.store"),
 		"whole path":    ask(toolRoutes, `{"path": "/login"}`).shows("total: 1", "login"),
@@ -326,21 +330,25 @@ func TestTelescopeListsAndFiltersEntries(t *testing.T) {
 	t.Parallel()
 
 	newToolClient(t, telescopeApp(t)).check(t, map[string]toolCase{
-		"newest first": ask("telescope", `{"type": "requests", "limit": 1}`).shows("r-new").hides("r-old"),
-		"since":        ask("telescope", `{"type": "requests", "since_hours": 2}`).shows("r-new").hides("r-old"),
-		"slow":         ask("telescope", `{"type": "queries", "slow": true}`).shows("q-2").hides("q-1"),
-		"tag":          ask("telescope", `{"type": "queries", "tag": "Auth:1"}`).shows("q-1").hides("q-2"),
+		"newest first": ask(toolTelescope, `{"type": "requests", "limit": 1}`).shows("r-new").hides("r-old"),
+		"since":        ask(toolTelescope, `{"type": "requests", "since_hours": 2}`).shows("r-new").hides("r-old"),
+		"slow":         ask(toolTelescope, `{"type": "queries", "slow": true}`).shows("q-2").hides("q-1"),
+		"tag":          ask(toolTelescope, `{"type": "queries", "tag": "Auth:1"}`).shows("q-1").hides("q-2"),
 		"request": ask(
-			"telescope",
+			toolTelescope,
 			`{"type": "requests", "request_id": "b-old"}`,
 		).shows("r-old").
 			hides("r-new"),
-		"by id":               ask("telescope", `{"type": "requests", "id": "r-old"}`).shows("/old"),
-		"unknown id":          ask("telescope", `{"type": "requests", "id": "nope"}`).shows("No Telescope entry"),
-		"none":                ask("telescope", `{"type": "mail"}`).shows("No matching Telescope"),
-		"slow past the limit": ask("telescope", `{"slow": true, "limit": 1}`).shows("q-2"),
-		"whole request":       ask("telescope", `{"request_id": "b-new"}`).shows("r-new", "q-1", "q-2").hides("r-old"),
-		"unknown type":        ask("telescope", `{"type": "nope"}`).shows("type").fails(),
+		"by id":               ask(toolTelescope, `{"type": "requests", "id": "r-old"}`).shows("/old"),
+		"unknown id":          ask(toolTelescope, `{"type": "requests", "id": "nope"}`).shows("No Telescope entry"),
+		"none":                ask(toolTelescope, `{"type": "mail"}`).shows("No matching Telescope"),
+		"slow past the limit": ask(toolTelescope, `{"slow": true, "limit": 1}`).shows("q-2"),
+		"whole request": ask(
+			toolTelescope,
+			`{"request_id": "b-new"}`,
+		).shows("r-new", "q-1", "q-2").
+			hides("r-old"),
+		"unknown type": ask(toolTelescope, `{"type": "nope"}`).shows("type").fails(),
 	})
 }
 
@@ -355,7 +363,7 @@ func TestTelescopePruneDeletesOnlyOldEntries(t *testing.T) {
 	}
 
 	client.check(t, map[string]toolCase{
-		"rest": ask("telescope", `{"type": "requests"}`).shows("r-new").hides("r-old"),
+		"rest": ask(toolTelescope, `{"type": "requests"}`).shows("r-new").hides("r-old"),
 	})
 }
 
@@ -379,7 +387,7 @@ func TestTelescopeSaysWhenItIsNotAvailable(t *testing.T) {
 	t.Parallel()
 
 	newToolClient(t, databaseApp(t)).check(t, map[string]toolCase{
-		"list":  ask("telescope", `{"type": "requests"}`).shows("not installed"),
+		"list":  ask(toolTelescope, `{"type": "requests"}`).shows("not installed"),
 		"prune": ask(toolTelescopePrune, `{}`).shows("not installed"),
 	})
 }
@@ -388,10 +396,10 @@ func TestProfileReadsEachRecorder(t *testing.T) {
 	t.Parallel()
 
 	newToolClient(t, telescopeApp(t)).check(t, map[string]toolCase{
-		"telescope": ask(
+		toolTelescope: ask(
 			"profile",
 			`{"limit": 1}`,
-		).shows("telescope", "/new", "n_plus_one", "250").
+		).shows(toolTelescope, "/new", "n_plus_one", "250").
 			hides("/old"),
 		"no clockwork files": ask("profile", `{"source": "clockwork"}`).shows("No clockwork recordings"),
 	})

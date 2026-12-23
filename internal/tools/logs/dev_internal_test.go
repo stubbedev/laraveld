@@ -89,9 +89,24 @@ func TestDevLogSearchesPastTheLinesShown(t *testing.T) {
 	}
 }
 
+func TestDevLogPositionFailsOnceLinesAreDropped(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{"one", "two", "three", "four"}
+	position := positionIn(lines[:3], 2)
+
+	if grown := positionIn(lines, 2); grown != position {
+		t.Errorf("position after the log grew = %+v, want %+v", grown, position)
+	}
+
+	if dropped := positionIn(lines[1:], 2); dropped == position {
+		t.Error("position is the same after the log dropped its first line")
+	}
+}
+
 func devArgs(part string) logsArgs {
 	return logsArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(),
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Paging: mcptool.FirstPage(),
 		Source: sourceDev, Name: part, Level: levelDebug, Search: "", Full: false, Limit: defaultLimit,
 	}
 }

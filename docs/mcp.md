@@ -114,6 +114,26 @@ Requires Laravel Telescope (degrades gracefully when absent):
   `request_id` alone lists all that one request, job or command did.
 - `telescope_prune`: delete old Telescope entries (`hours`, default 24).
 
+### Paging
+
+`routes`, `db_query`, `telescope`, `profile` and `logs` answer in pages. An
+answer with more to show ends in a `next_cursor`; the same call with that as
+`cursor` returns the next page. `limit` and `format` may change between pages,
+the other arguments may not.
+
+- `telescope`, `profile`: older entries than the last one shown, so entries
+  recorded meanwhile do not shift the pages.
+- `logs`: further back in the same file, past the 2 MiB one page looks through.
+  With `source=error`, the error before. A page of `source=dev` fails once the
+  part dropped the lines it counted from; start over without the cursor.
+- `db_query`: runs the query again and skips the rows already shown. That needs
+  a unique `ORDER BY` to be reliable; on a large table, continue with
+  `WHERE id > <last id>` instead.
+
+An answer never exceeds 200 kB: a page that would ends at the last row that
+fits, and its cursor continues from there. The samples of `state` and the
+results of `docs_search` have no further pages.
+
 ### How config and models are read
 
 Config is resolved the way Laravel loads it, without running PHP: the cached

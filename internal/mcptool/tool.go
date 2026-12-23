@@ -122,6 +122,10 @@ func define[A any](spec Spec, defaults A, handle Handler[A]) (Tool, error) {
 		defer cancel()
 
 		args, err := decode(req.Params.Arguments, resolved, defaults)
+		if err == nil {
+			err = bindCursor(spec.Name, &args)
+		}
+
 		if err != nil {
 			return Refusal("Invalid arguments: " + err.Error()).Render(TOON), nil
 		}
@@ -200,4 +204,19 @@ func decode[A any](raw json.RawMessage, schema *jsonschema.Resolved, defaults A)
 	}
 
 	return args, nil
+}
+
+// bindCursor reads the cursor among args, when the tool answers in pages.
+func bindCursor[A any](tool string, args *A) error {
+	paging, pages := any(args).(interface{ bind(scope string) error })
+	if !pages {
+		return nil
+	}
+
+	scope, err := scopeOf(tool, *args)
+	if err != nil {
+		return err
+	}
+
+	return paging.bind(scope)
 }

@@ -2,8 +2,6 @@ package logs
 
 import (
 	"fmt"
-	"io"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -12,45 +10,17 @@ import (
 // "[2024-01-02 15:04:05] local.ERROR: message".
 var logEntryStart = regexp.MustCompile(`^\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}`)
 
-// maxLogTail caps how many bytes we read from the end of a log file.
-const (
-	mebibyteShift = 20
-	maxLogTail    = 2 << mebibyteShift
-)
+// maxLogTail caps how many bytes of a log file one page looks through.
+const maxLogTail = 2 << 20
 
 type logEntry struct {
 	Timestamp string `json:"timestamp"`
 	Level     string `json:"level"`
 	Channel   string `json:"channel"`
 	Message   string `json:"message"`
-}
 
-// tailBytes returns up to the last maxBytes bytes of a file.
-func tailBytes(path string, maxBytes int64) ([]byte, error) {
-	file, err := os.Open(path) //nolint:gosec // G304: tailing the project's own log files is the point
-	if err != nil {
-		return nil, fmt.Errorf("opening log: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-
-	info, err := file.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("reading log size: %w", err)
-	}
-
-	start := max(info.Size()-maxBytes, 0)
-
-	_, err = file.Seek(start, io.SeekStart)
-	if err != nil {
-		return nil, fmt.Errorf("seeking log tail: %w", err)
-	}
-
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, fmt.Errorf("reading log tail: %w", err)
-	}
-
-	return data, nil
+	// offset is where the entry starts in the text it was parsed from.
+	offset int
 }
 
 var headerRe = regexp.MustCompile(`^\[([^\]]+)\]\s+([^.]+)\.(\w+):\s?(.*)$`)
@@ -60,10 +30,16 @@ var headerRe = regexp.MustCompile(`^\[([^\]]+)\]\s+([^.]+)\.(\w+):\s?(.*)$`)
 func parseLogHeader(line string) (logEntry, string) {
 	match := headerRe.FindStringSubmatch(line)
 	if match == nil {
-		return logEntry{Timestamp: "", Level: "", Channel: "", Message: ""}, line
+		return logEntry{Timestamp: "", Level: "", Channel: "", Message: "", offset: 0}, line
 	}
 
-	return logEntry{Timestamp: match[1], Level: strings.ToLower(match[3]), Channel: match[2], Message: ""}, match[4]
+	return logEntry{
+		Timestamp: match[1],
+		Level:     strings.ToLower(match[3]),
+		Channel:   match[2],
+		Message:   "",
+		offset:    0,
+	}, match[4]
 }
 
 // parseLogEntries splits raw Laravel log text into entries (header line + any
@@ -83,12 +59,18 @@ func parseLogEntries(raw string) []logEntry {
 		}
 	}
 
+	next := 0
+
 	for line := range strings.Lines(raw) {
+		start := next
+		next += len(line)
+
 		line = strings.TrimSuffix(line, "\n")
 		if logEntryStart.MatchString(line) {
 			flush()
 
 			entry, first := parseLogHeader(line)
+			entry.offset = start
 
 			msg.Reset()
 			msg.WriteString(first)
@@ -136,6 +118,3 @@ func (e logEntry) shortened() logEntry {
 func matching(text, search string) bool {
 	return strings.Contains(strings.ToLower(text), strings.ToLower(search))
 }
-
-// lastN are the last n of items.
-func lastN[T any](items []T, n int) []T { return items[max(len(items)-n, 0):] }

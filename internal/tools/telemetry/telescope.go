@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,6 +104,7 @@ type storageArgs struct {
 type telescopeArgs struct {
 	workspace.AppArgs
 	mcptool.Rendering
+	mcptool.Paging
 	storageArgs
 
 	Type       entryKind `json:"type,omitzero"        jsonschema:"Entry type to list. Default: every type."`
@@ -130,7 +132,12 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 		return telescopeEntryByID(ctx, dbConn, args.ID)
 	}
 
-	query, qargs := buildTelescopeQuery(args, appTime(proj, r.apps.Now()))
+	before, err := mcptool.Resume(args.Paging, newestSequence)
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
+	}
+
+	query, qargs := buildTelescopeQuery(args, before, appTime(proj, r.apps.Now()))
 
 	res, err := dbconn.Query(ctx, dbConn, dbConn.Driver.Rebind(query), qargs...)
 	if err != nil {
@@ -147,7 +154,25 @@ func (r *reader) telescope(ctx context.Context, proj *laravel.Project, args tele
 		entries[i].Content = outline(entries[i].Content)
 	}
 
-	return mcptool.Data(entries).WithNote("Nested and long content is shortened; pass `id` for an entry's all."), nil
+	shown := entries[:min(len(entries), args.Limit)]
+
+	return mcptool.Paged(args.Paging, mcptool.Page[telescopeEntry]{
+		Rows: shown, More: len(shown) < len(entries),
+		After: func(count int) any { return sequenceOf(res.Values[count-1][sequenceColumn]) },
+		Answer: func(rows []telescopeEntry) mcptool.Result {
+			return mcptool.Data(rows).WithNote("Nested and long content is shortened; pass `id` for an entry's all.")
+		},
+	}), nil
+}
+
+// newestSequence is the position of a list that starts at the newest entry.
+const newestSequence int64 = 0
+
+// sequenceOf is the value of a sequence column as the driver returned it.
+func sequenceOf(value any) int64 {
+	sequence, _ := strconv.ParseInt(fmt.Sprint(value), 10, 64)
+
+	return sequence
 }
 
 // maxOutlined is how much of a text an outline keeps.
@@ -186,8 +211,11 @@ func outlineValue(value any) any {
 	}
 }
 
+// sequenceColumn is the place of sequence in telescopeColumns.
+const sequenceColumn = 5
+
 // telescopeColumns are the columns rowToEntry reads, in its order.
-const telescopeColumns = "uuid, batch_id, type, content, created_at"
+const telescopeColumns = "uuid, batch_id, type, content, created_at, sequence"
 
 func telescopeEntryByID(ctx context.Context, dbConn *dbconn.DB, entryID string) (mcptool.Result, error) {
 	res, err := dbconn.Query(
@@ -219,8 +247,10 @@ func appTime(p *laravel.Project, now time.Time) time.Time {
 }
 
 // buildTelescopeQuery assembles the list query + args for the entries args
-// selects. now anchors since_hours, in the zone created_at is stored in.
-func buildTelescopeQuery(args telescopeArgs, now time.Time) (string, []any) {
+// selects, one more than its limit to tell whether any follow. Entries come from
+// sequence before down; now anchors since_hours, in the zone created_at is
+// stored in.
+func buildTelescopeQuery(args telescopeArgs, before int64, now time.Time) (string, []any) {
 	var (
 		conditions []string
 		qargs      []any
@@ -232,6 +262,10 @@ func buildTelescopeQuery(args telescopeArgs, now time.Time) (string, []any) {
 	}
 
 	const tagged = "uuid IN (SELECT entry_uuid FROM telescope_entries_tags WHERE tag = ?)"
+
+	if before != newestSequence {
+		where("sequence < ?", before)
+	}
 
 	if args.Type != "" {
 		where("type = ?", args.Type.column())
@@ -258,7 +292,7 @@ func buildTelescopeQuery(args telescopeArgs, now time.Time) (string, []any) {
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
 
-	return query + " ORDER BY sequence DESC LIMIT ?", append(qargs, args.Limit)
+	return query + " ORDER BY sequence DESC LIMIT ?", append(qargs, args.Limit+1)
 }
 
 // openTelescope opens the database Telescope writes to, as the connection

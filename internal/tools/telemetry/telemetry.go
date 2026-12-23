@@ -28,7 +28,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, profileArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), storageArgs: configured,
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Paging: mcptool.FirstPage(), storageArgs: configured,
 		Source: "", Limit: profileDefaultLimit,
 	}, profile)
 
@@ -41,7 +41,7 @@ func Register(set *mcptool.Set, apps *workspace.Workspace) {
 		Effect: mcptool.Reads,
 		Reach:  mcptool.Local,
 	}, telescopeArgs{
-		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), storageArgs: configured,
+		AppArgs: workspace.LiveApp(), Rendering: mcptool.InTOON(), Paging: mcptool.FirstPage(), storageArgs: configured,
 		Type: "", ID: "", Limit: telescopeDefaultLimit, Slow: false, SinceHours: 0, Tag: "", RequestID: "",
 	}, recordings.telescope)
 

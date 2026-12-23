@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,6 +137,7 @@ func (recorder) Values() []string {
 type profileArgs struct {
 	workspace.AppArgs
 	mcptool.Rendering
+	mcptool.Paging
 	storageArgs
 
 	Source recorder `json:"source,omitzero" jsonschema:"Default: whichever recorded."`
@@ -159,7 +161,7 @@ func profile(ctx context.Context, proj *laravel.Project, args profileArgs) (mcpt
 		return res, err
 	}
 
-	return profileFromFiles(source, profileFileSourceFor(proj, source), projectDialects(ctx, proj), args.Limit), nil
+	return profileFromFiles(source, profileFileSourceFor(proj, source), projectDialects(ctx, proj), args)
 }
 
 // detectProfileSource prefers file-based profilers (cheap), else falls back to
@@ -194,34 +196,65 @@ func profileFromFiles(
 	source recorder,
 	fileSource profileFileSource,
 	dialects dialectFunc,
-	limit int,
-) mcptool.Result {
-	files := newestFiles(fileSource.dir, fileSource.keep, limit)
-	if len(files) == 0 {
-		return mcptool.Text(fmt.Sprintf("No %s recordings in %s/%s.", source, storageDir, source))
+	args profileArgs,
+) (mcptool.Result, error) {
+	before, err := mcptool.Resume(args.Paging, recording{ModNano: math.MaxInt64, Name: ""})
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
 	}
 
-	reqs := make([]profileReq, 0, len(files))
+	files := recordingsBefore(fileSource, before)
+	if len(files) == 0 {
+		return mcptool.Text(fmt.Sprintf("No %s recordings in %s/%s.", source, storageDir, source)), nil
+	}
+
+	var found []profiled
+
 	for _, file := range files {
+		if len(found) > args.Limit {
+			break
+		}
+
 		// Recordings live in the project's own storage dir; reading them is the point.
-		data, err := os.ReadFile(file) //nolint:gosec // G304: path comes from listing the profiler dir
+		data, err := os.ReadFile(filepath.Join(fileSource.dir, file.Name))
 		if err != nil {
 			continue
 		}
 
-		if pr, ok := fileSource.parse(data, dialects); ok {
-			reqs = append(reqs, pr)
+		if req, ok := fileSource.parse(data, dialects); ok {
+			found = append(found, profiled{req: req, at: file})
 		}
 	}
 
-	return profileResult(source, reqs)
+	return profilePage(source, found, args), nil
 }
 
-func profileResult(source recorder, reqs []profileReq) mcptool.Result {
-	return mcptool.Data(struct {
-		Source   recorder     `json:"source"`
-		Requests []profileReq `json:"requests"`
-	}{source, reqs})
+// profiled is a request with the position the page after it starts at.
+type profiled struct {
+	req profileReq
+	at  any
+}
+
+// profilePage shows the first of found that args ask for. Found holds one more
+// than that when others follow.
+func profilePage(source recorder, found []profiled, args profileArgs) mcptool.Result {
+	shown := found[:min(len(found), args.Limit)]
+
+	return mcptool.Paged(args.Paging, mcptool.Page[profiled]{
+		Rows: shown, More: len(shown) < len(found),
+		After: func(count int) any { return shown[count-1].at },
+		Answer: func(rows []profiled) mcptool.Result {
+			reqs := make([]profileReq, len(rows))
+			for i, row := range rows {
+				reqs[i] = row.req
+			}
+
+			return mcptool.Data(struct {
+				Source   recorder     `json:"source"`
+				Requests []profileReq `json:"requests"`
+			}{source, reqs})
+		},
+	})
 }
 
 // profileTelescope builds the same per-request profile from Telescope's
@@ -239,7 +272,12 @@ func profileTelescope(ctx context.Context, proj *laravel.Project, args profileAr
 
 	defer func() { _ = dbConn.Close() }()
 
-	reqs, err := telescopeRequestProfiles(ctx, dbConn, projectDialects(ctx, proj), args.Limit)
+	before, err := mcptool.Resume(args.Paging, newestSequence)
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
+	}
+
+	reqs, err := telescopeRequestProfiles(ctx, dbConn, projectDialects(ctx, proj), before, args.Limit+1)
 	if err != nil {
 		return mcptool.Result{}, err
 	}
@@ -248,19 +286,26 @@ func profileTelescope(ctx context.Context, proj *laravel.Project, args profileAr
 		return mcptool.Text("No Telescope request entries recorded yet. Make a request, then retry."), nil
 	}
 
-	return profileResult(sourceTelescope, reqs), nil
+	return profilePage(sourceTelescope, reqs, args), nil
 }
 
-// telescopeRequestProfiles reads the newest `request` entries and attaches each
-// one's query breakdown. Empty when Telescope has recorded no requests yet.
+// telescopeRequestProfiles reads the newest `request` entries, from sequence
+// before down, and attaches each one's query breakdown. Empty when Telescope has recorded no requests yet.
 func telescopeRequestProfiles(
 	ctx context.Context,
 	dbConn *dbconn.DB,
 	dialects dialectFunc,
+	before int64,
 	limit int,
-) ([]profileReq, error) {
+) ([]profiled, error) {
+	older, qargs := "", []any{limit}
+	if before != newestSequence {
+		older, qargs = " AND sequence < ?", []any{before, limit}
+	}
+
 	reqRows, err := dbconn.Query(ctx, dbConn, dbConn.Driver.Rebind(
-		"SELECT batch_id, content FROM telescope_entries WHERE type = 'request' ORDER BY sequence DESC LIMIT ?"), limit)
+		"SELECT batch_id, content, sequence FROM telescope_entries WHERE type = 'request'"+older+
+			" ORDER BY sequence DESC LIMIT ?"), qargs...)
 	if err != nil {
 		return nil, fmt.Errorf("list the recorded requests: %w", err)
 	}
@@ -279,11 +324,11 @@ func telescopeRequestProfiles(
 		return nil, err
 	}
 
-	reqs := make([]profileReq, 0, len(batches))
+	reqs := make([]profiled, 0, len(batches))
 	for idx, row := range reqRows.Values {
 		batch := batches[idx]
 		content := loosejson.Map(loosejson.Decode(fmt.Sprint(row[1])))
-		reqs = append(reqs, profileReq{
+		reqs = append(reqs, profiled{at: sequenceOf(row[2]), req: profileReq{
 			Source:     sourceTelescope,
 			ID:         batch,
 			Method:     laravel.PHPString(content["method"]),
@@ -291,7 +336,7 @@ func telescopeRequestProfiles(
 			Status:     content["response_status"],
 			DurationMs: loosejson.Float(content["duration"]),
 			Queries:    summarizeQueries(raws[batch], dialects),
-		})
+		}})
 	}
 
 	return reqs, nil
@@ -347,21 +392,30 @@ func hasProfileData(dir string, keep func(string) bool) bool {
 	return false
 }
 
-func newestFiles(dir string, keep func(string) bool, limit int) []string {
-	entries, err := os.ReadDir(dir)
+// recording is a file a profiler wrote and when. Recordings are listed from
+// the newest, by name within the same instant.
+type recording struct {
+	ModNano int64  `json:"mod_nano"`
+	Name    string `json:"name"`
+}
+
+// compareNewest orders recordings from the newest.
+func compareNewest(a, b recording) int {
+	return cmp.Or(cmp.Compare(b.ModNano, a.ModNano), cmp.Compare(a.Name, b.Name))
+}
+
+// recordingsBefore are the recordings of source that follow before in the
+// list.
+func recordingsBefore(source profileFileSource, before recording) []recording {
+	entries, err := os.ReadDir(source.dir)
 	if err != nil {
 		return nil
 	}
 
-	type fileMod struct {
-		path    string
-		modNano int64
-	}
-
-	var files []fileMod
+	var files []recording
 
 	for _, entry := range entries {
-		if entry.IsDir() || !keep(entry.Name()) {
+		if entry.IsDir() || !source.keep(entry.Name()) {
 			continue
 		}
 
@@ -370,19 +424,15 @@ func newestFiles(dir string, keep func(string) bool, limit int) []string {
 			continue
 		}
 
-		files = append(files, fileMod{filepath.Join(dir, entry.Name()), info.ModTime().UnixNano()})
+		file := recording{ModNano: info.ModTime().UnixNano(), Name: entry.Name()}
+		if compareNewest(file, before) > 0 {
+			files = append(files, file)
+		}
 	}
 
-	slices.SortFunc(files, func(a, b fileMod) int { return cmp.Compare(b.modNano, a.modNano) })
+	slices.SortFunc(files, compareNewest)
 
-	files = files[:min(len(files), limit)]
-
-	out := make([]string, len(files))
-	for i, f := range files {
-		out[i] = f.path
-	}
-
-	return out
+	return files
 }
 
 func parseClockwork(data []byte, dialects dialectFunc) (profileReq, bool) {

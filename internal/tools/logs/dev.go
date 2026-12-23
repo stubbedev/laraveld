@@ -1,6 +1,9 @@
 package logs
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -35,44 +38,177 @@ func devLog(dir string, args logsArgs) (mcptool.Result, error) {
 		names = []string{name}
 	}
 
-	lines, err := partLines(dir, names, args)
+	return devPage(dir, names, args)
+}
+
+// devPosition is where a page of the dev logs ends, for each part it reads.
+type devPosition map[string]partPosition
+
+// partPosition ends a page before line Before of a part's log. Digest is that
+// of the lines above it, which change when the log drops its oldest lines.
+type partPosition struct {
+	Before int    `json:"before"`
+	Digest string `json:"digest"`
+}
+
+func positionIn(lines []string, before int) partPosition {
+	sum := sha256.Sum256([]byte(strings.Join(lines[:before], "\n")))
+
+	return partPosition{Before: before, Digest: hex.EncodeToString(sum[:digestBytes])}
+}
+
+const digestBytes = 6
+
+// devLine is a line of a part's log and its place in it.
+type devLine struct {
+	part string
+	text string
+	at   int
+}
+
+var errDevLogMoved = errors.New("dropped old lines since the last page; leave the cursor out to start over")
+
+// devPart is a part's log as one page reads it: the lines kept, of which the
+// page is about those above end.
+type devPart struct {
+	name  string
+	lines []string
+	end   int
+}
+
+// openParts reads the logs of names, each up to where resumed ended it. A nil
+// resumed is the first page.
+func openParts(dir string, names []string, resumed devPosition) ([]devPart, error) {
+	parts := make([]devPart, len(names))
+
+	for index, name := range names {
+		lines, err := keptLines(dir, name)
+		if err != nil {
+			return nil, err
+		}
+
+		parts[index] = devPart{name: name, lines: lines, end: len(lines)}
+
+		if resumed == nil {
+			continue
+		}
+
+		// A part that started since has no lines on the pages of the others.
+		position, begun := resumed[name]
+		if !begun {
+			position = positionIn(lines, 0)
+		}
+
+		if position.Before > len(lines) || positionIn(lines, position.Before) != position {
+			return nil, fmt.Errorf("the %s log %w", name, errDevLogMoved)
+		}
+
+		parts[index].end = position.Before
+	}
+
+	return parts, nil
+}
+
+// devPage shows the last matching lines of each named part, each prefixed with
+// the part's name when there are several.
+func devPage(dir string, names []string, args logsArgs) (mcptool.Result, error) {
+	resumed, err := mcptool.Resume[devPosition](args.Paging, nil)
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the dev logs: %w", err)
+	}
+
+	parts, err := openParts(dir, names, resumed)
 	if err != nil {
 		return mcptool.Result{}, err
 	}
 
-	if len(lines) == 0 {
-		return mcptool.Text("No matching lines in the dev logs."), nil
+	var (
+		shown []devLine
+		more  bool
+	)
+
+	// Backwards, as a page's rows go from the newest line.
+	for _, part := range slices.Backward(parts) {
+		found := part.matching(args.Search)
+		page := found[:min(len(found), args.Limit)]
+		more = more || len(page) < len(found)
+
+		shown = append(shown, page...)
 	}
 
-	return mcptool.Text(strings.Join(lines, "\n")), nil
-}
-
-// partLines are the last matching lines of each named part, prefixed with its
-// name when there are several.
-func partLines(dir string, names []string, args logsArgs) ([]string, error) {
-	var out []string
-
-	for _, name := range names {
-		tail, lines, err := rundir.OpenTail(dir, name, allLines)
-		if err != nil {
-			return nil, fmt.Errorf("read the %s log: %w", name, err)
-		}
-
-		err = tail.Close()
-		if err != nil {
-			return nil, fmt.Errorf("close the %s log: %w", name, err)
-		}
-
-		lines = slices.DeleteFunc(lines, func(line string) bool { return !matching(line, args.Search) })
-
-		for _, line := range lastN(lines, args.Limit) {
-			if len(names) > 1 {
-				line = stack.Prefixed(name, line)
+	return mcptool.Paged(args.Paging, mcptool.Page[devLine]{
+		Rows: shown, More: more,
+		After: func(count int) any { return positionAfter(parts, shown[:count]) },
+		Answer: func(rows []devLine) mcptool.Result {
+			if len(parts) == 1 {
+				return devLines(rows, func(line devLine) string { return line.text })
 			}
 
-			out = append(out, line)
+			return devLines(rows, func(line devLine) string { return stack.Prefixed(line.part, line.text) })
+		},
+	}), nil
+}
+
+// positionAfter is where the page after one that showed the lines shown ends.
+func positionAfter(parts []devPart, shown []devLine) devPosition {
+	oldest := map[string]int{}
+	for _, line := range shown {
+		oldest[line.part] = line.at
+	}
+
+	after := devPosition{}
+
+	for _, part := range parts {
+		end, isShown := oldest[part.name]
+		if !isShown {
+			end = part.end
+		}
+
+		after[part.name] = positionIn(part.lines, end)
+	}
+
+	return after
+}
+
+// devLines writes rows, which go from the newest line, oldest first.
+func devLines(rows []devLine, write func(devLine) string) mcptool.Result {
+	if len(rows) == 0 {
+		return mcptool.Text("No matching lines in the dev logs.")
+	}
+
+	lines := make([]string, 0, len(rows))
+	for _, row := range slices.Backward(rows) {
+		lines = append(lines, write(row))
+	}
+
+	return mcptool.Text(strings.Join(lines, "\n"))
+}
+
+// matching are the lines of the page's stretch of p that contain search, the
+// newest first.
+func (p devPart) matching(search string) []devLine {
+	var found []devLine
+
+	for at, text := range slices.Backward(p.lines[:p.end]) {
+		if matching(text, search) {
+			found = append(found, devLine{part: p.name, text: text, at: at})
 		}
 	}
 
-	return out, nil
+	return found
+}
+
+// keptLines are the lines the log of the part name still holds.
+func keptLines(dir, name string) ([]string, error) {
+	tail, lines, err := rundir.OpenTail(dir, name, allLines)
+	if err != nil {
+		return nil, fmt.Errorf("read the %s log: %w", name, err)
+	}
+
+	err = tail.Close()
+	if err != nil {
+		return nil, fmt.Errorf("close the %s log: %w", name, err)
+	}
+
+	return lines, nil
 }

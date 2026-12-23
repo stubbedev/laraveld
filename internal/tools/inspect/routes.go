@@ -20,6 +20,7 @@ import (
 type routesArgs struct {
 	workspace.AppArgs
 	mcptool.Rendering
+	mcptool.Paging
 
 	Path       string `json:"path,omitzero"       jsonschema:"URI substring; start with / to match from a segment."`
 	Method     string `json:"method,omitzero"     jsonschema:"HTTP method, e.g. GET, POST."`
@@ -55,30 +56,42 @@ func routes(ctx context.Context, proj *laravel.Project, args routesArgs) (mcptoo
 		return mcptool.Result{}, err
 	}
 
+	skip, err := mcptool.Resume(args.Paging, 0)
+	if err != nil {
+		return mcptool.Result{}, fmt.Errorf("resume the list: %w", err)
+	}
+
 	matching := slices.DeleteFunc(all, func(row guardedRoute) bool { return !args.match(row.route) })
-	shown := matching[:min(len(matching), args.Limit)]
+	rest := matching[min(skip, len(matching)):]
+	shown := rest[:min(len(rest), args.Limit)]
 	locateActions(proj, shown)
 
-	answer := struct {
-		Total  int `json:"total"`
-		Routes any `json:"routes"`
-	}{Total: len(matching), Routes: shown}
+	return mcptool.Paged(args.Paging, mcptool.Page[guardedRoute]{
+		Rows: shown, More: len(shown) < len(rest),
+		After: func(shown int) any { return skip + shown },
+		Answer: func(rows []guardedRoute) mcptool.Result {
+			return mcptool.Data(routesAnswer{Total: len(matching), Routes: args.columns(rows)})
+		},
+	}), nil
+}
 
-	if !args.Middleware {
-		plain := make([]route, len(shown))
-		for i, row := range shown {
-			plain[i] = row.route
-		}
+type routesAnswer struct {
+	Total  int `json:"total"`
+	Routes any `json:"routes"`
+}
 
-		answer.Routes = plain
+// columns are rows with the columns a asks for.
+func (a routesArgs) columns(rows []guardedRoute) any {
+	if a.Middleware {
+		return rows
 	}
 
-	result := mcptool.Data(answer)
-	if len(shown) < len(matching) {
-		result = result.WithNote(fmt.Sprintf("(first %d routes; narrow with a filter or raise `limit`)", len(shown)))
+	plain := make([]route, len(rows))
+	for i, row := range rows {
+		plain[i] = row.route
 	}
 
-	return result, nil
+	return plain
 }
 
 // routeList is the app's routes as `php artisan route:list --json` lists them.
