@@ -20,7 +20,7 @@ import (
 // index Queue, after the job After, which is an ID in a database and how many
 // jobs precede the place in a Redis list.
 type jobPosition struct {
-	Queue int   `json:"queue"`
+	Queue int64 `json:"queue"`
 	After int64 `json:"after"`
 }
 
@@ -41,7 +41,7 @@ type waitingRead struct {
 }
 
 // remaining are the queues with jobs from the place from on.
-func (r waitingRead) remaining() []string { return r.names[min(r.from.Queue, len(r.names)):] }
+func (r waitingRead) remaining() []string { return r.names[min(r.from.Queue, int64(len(r.names))):] }
 
 // waitingReaders reads the waiting jobs of every queue driver that can list
 // them without taking them.
@@ -85,7 +85,7 @@ func waitingInDatabase(ctx context.Context, read waitingRead) ([]waitingJob, err
 	jobs := make([]waitingJob, 0, len(res.Values))
 
 	for _, row := range rowsToMaps(res) {
-		at := jobPosition{Queue: int(dbconn.Integer(row[queueIndexColumn])), After: idOf(row)}
+		at := jobPosition{Queue: dbconn.Integer(row[queueIndexColumn]), After: idOf(row)}
 
 		delete(row, queueIndexColumn)
 
@@ -118,7 +118,7 @@ func waitingQuery(driver dbconn.Driver, table string, read waitingRead) (string,
 	after := read.from.After
 
 	for slot, name := range names {
-		index := strconv.Itoa(read.from.Queue + slot)
+		index := strconv.FormatInt(read.from.Queue+int64(slot), 10)
 		// Every column: Laravel's own table, whose columns vary by version.
 		//nolint:unqueryvet // openTable validated table; the full row is what the state tool shows
 		branches[slot] = "SELECT * FROM (SELECT " + index + " AS " + queueIndexColumn + ", jobs_table.* FROM " +
@@ -173,7 +173,7 @@ func waitingInRedis(ctx context.Context, read waitingRead) ([]waitingJob, error)
 		for offset, item := range items {
 			jobs = append(jobs, waitingJob{
 				shown: map[string]any{jobQueueColumn: names[slot], jobPayloadColumn: item},
-				after: jobPosition{Queue: read.from.Queue + slot, After: starts[slot] + int64(offset) + 1},
+				after: jobPosition{Queue: read.from.Queue + int64(slot), After: starts[slot] + int64(offset) + 1},
 			})
 		}
 	}
@@ -204,7 +204,7 @@ func waitingInBeanstalkd(ctx context.Context, read waitingRead) ([]waitingJob, e
 	for i, head := range heads {
 		jobs[i] = waitingJob{
 			shown: map[string]any{jobQueueColumn: head.Tube, jobPayloadColumn: string(head.Body)},
-			after: jobPosition{Queue: slices.Index(read.names, head.Tube) + 1, After: 0},
+			after: jobPosition{Queue: int64(slices.Index(read.names, head.Tube)) + 1, After: 0},
 		}
 	}
 
