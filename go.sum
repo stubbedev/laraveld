@@ -122,10 +122,10 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33 h1:Cp3380joNV7F1hG1wengTyPc7n7Blp947iInAHJxPuk=
 github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33/go.mod h1:rb9nm2Y7EclVymrAfW2q5Y7DQgKR0BrPrRA2C7DwpGk=
-github.com/stubbedev/memory-go v0.6.1 h1:4nbou8Her0zvkDbsM9hIfdNz0COA2VwkxCqrnRuM1Bg=
-github.com/stubbedev/memory-go v0.6.1/go.mod h1:xFfvhQ09d56u2cwLypPpEZS/iPQcZ3zW1XAUM8lp66Y=
-github.com/stubbedev/phpkit v0.0.0-20261223144411-d00f4bf6072b h1:9O6Xjee7MyE0nikmp+9u0eRGv8U2fjuA0PdK6sXDy5U=
-github.com/stubbedev/phpkit v0.0.0-20261223144411-d00f4bf6072b/go.mod h1:veZDDecJox2f5qXz2eoprBaaws70FFuxaO2ZfZApEM8=
+github.com/stubbedev/memory-go v0.10.0 h1:7lySaxWqaTMtVESVrHMCSVoLLRIJFuOHN+ZBdoJNsAI=
+github.com/stubbedev/memory-go v0.10.0/go.mod h1:xFfvhQ09d56u2cwLypPpEZS/iPQcZ3zW1XAUM8lp66Y=
+github.com/stubbedev/phpkit v0.0.0-20261229174739-c23588bf5d7e h1:Sc9kg1kIriXP/6zwm9wkqYuqiYA4ogo7WqCvwgdqNpo=
+github.com/stubbedev/phpkit v0.0.0-20261229174739-c23588bf5d7e/go.mod h1:4Vh6QzFHwgPK1XhwP6zea/UW+XDzXaPRfBli6c+ZuGI=
 github.com/stubbedev/storm v0.0.6-0.20261223153123-cd067708b151 h1:CxfaTD1VrBiAjq2lK+9UXnMXr4NI0RscgSMxB9Ci90I=
 github.com/stubbedev/storm v0.0.6-0.20261223153123-cd067708b151/go.mod h1:2Fej3g8x29rbWcAybXP2+TI8pJWFCk7EvQlBP7SoiAY=
 github.com/toon-format/toon-go v1.0.1 h1:DKeh/TlHh6EmYHPcQW3ovQKZXF1zrM0lSjG6cVOPido=
