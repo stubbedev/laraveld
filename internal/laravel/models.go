@@ -12,6 +12,7 @@ import (
 
 	"github.com/stubbedev/phpkit/ast"
 	phplaravel "github.com/stubbedev/phpkit/laravel"
+	"github.com/stubbedev/phpkit/names"
 	"github.com/stubbedev/phpkit/phpfile"
 	"github.com/stubbedev/phpkit/symbols"
 )
@@ -269,12 +270,7 @@ func scanClass(file *phpfile.File, class ast.ClassDecl, rel string) (scannedClas
 	}
 
 	written := class.Extends().Span().Text(file.Src)
-	parent := strings.TrimPrefix(written, `\`)
-
-	if resolved, ok := file.Names.Lookup(class.Extends().ID()); ok {
-		parent = resolved.Name
-	}
-
+	parent := names.NameOf(file.Names, class.Extends(), file.Src)
 	read, _ := phplaravel.ModelOf(file, decl, projectPHP)
 	model := newModel(name, parent, rel, read)
 
