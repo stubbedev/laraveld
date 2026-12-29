@@ -258,6 +258,61 @@ func TestConfigAProviderWritesIsUnknownBelowTheWrittenKey(t *testing.T) {
 	}
 }
 
+func TestConfigAProviderWritesHidesOnlyWhatIsMergedAfterwards(t *testing.T) {
+	t.Parallel()
+
+	const merge = "$this->mergeConfigFrom(__DIR__.'/../config/acme.php', 'acme');"
+
+	const write = "config(['acme.options.db.explain' => true]);"
+
+	const call = "Defaults::write();"
+
+	cases := []struct {
+		name     string
+		register string
+		boot     string
+		found    bool
+	}{
+		{name: "written at boot", register: merge, boot: write, found: true},
+		{name: "written after the merge", register: merge + write, boot: "", found: true},
+		{name: "written before the merge", register: write + merge, boot: "", found: false},
+		{name: "written by a static call at boot", register: merge, boot: call, found: true},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			tree := laraveltest.InstalledPackages(t, laraveltest.Package{
+				Name: acmePackage,
+				Provider: "class ServiceProvider extends \\Illuminate\\Support\\ServiceProvider\n{\n" +
+					"    public function boot(): void\n    {\n        " + testCase.boot + "\n    }\n\n" +
+					"    public function register(): void\n    {\n        " + testCase.register + "\n    }\n}\n",
+				DontDiscover: nil,
+			})
+			maps.Copy(tree, laraveltest.PackageClass(acmePackage, "Defaults",
+				"class Defaults\n{\n    public static function write(): void\n    {\n        "+write+"\n    }\n}\n"))
+			tree[laravel.VendorConfigFile(acmePackage, "acme")] = `<?php return [
+    'options' => ['db' => ['explain' => false, 'limit' => 100]],
+];`
+
+			proj := laraveltest.Project(t, tree)
+
+			limit, err := proj.Config("acme.options.db.limit")
+			if err != nil || limit.Found != testCase.found || limit.Lossy {
+				t.Errorf("limit = %#v found=%v lossy=%v err=%v; want found=%v",
+					limit.Value, limit.Found, limit.Lossy, err, testCase.found)
+			}
+
+			explain, err := proj.Config("acme.options.db.explain")
+			if err != nil || !explain.Lossy {
+				t.Errorf("explain = %#v lossy=%v err=%v; want lossy, the provider writes it",
+					explain.Value, explain.Lossy, err)
+			}
+		})
+	}
+}
+
 func TestConfigAStaticMethodAProviderCallsWritesIsUnknown(t *testing.T) {
 	t.Parallel()
 

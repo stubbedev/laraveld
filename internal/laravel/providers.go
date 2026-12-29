@@ -24,6 +24,7 @@ const BootstrapProvidersFile = "bootstrap/providers.php"
 
 const (
 	mergeConfigMethod    = "mergeConfigFrom"
+	registerMethod       = "register"
 	bootMethod           = "boot"
 	installedManifest    = "installed.json"
 	composerVendorSubdir = "composer"
@@ -195,24 +196,39 @@ func (p *Project) providerMerges(autoload *composer.Autoload, class string) ([]c
 			return nil, err
 		}
 
-		writes, err := p.staticCallWrites(autoload, scan.calls)
+		registered, err := p.staticCallWrites(autoload, scan.registerCalls)
 		if err != nil {
 			return nil, err
 		}
 
-		return slices.Concat(scan.merges, writes), nil
+		booted, err := p.staticCallWrites(autoload, scan.otherCalls)
+		if err != nil {
+			return nil, err
+		}
+
+		return slices.Concat(scan.merges, registered, atBoot(booted)), nil
 	}
 
 	return nil, nil
 }
 
+func atBoot(writes []configMerge) []configMerge {
+	booted := slices.Clone(writes)
+	for i := range booted {
+		booted[i].boot = true
+	}
+
+	return booted
+}
+
 type providerScan struct {
-	merges []configMerge
-	calls  []staticCall
+	merges        []configMerge
+	registerCalls []staticCall
+	otherCalls    []staticCall
 }
 
 func (p *Project) compileProvider(path string, src []byte) (*providerScan, error) {
-	scan := &providerScan{merges: nil, calls: nil}
+	scan := &providerScan{merges: nil, registerCalls: nil, otherCalls: nil}
 
 	err := parsePHP(path, src, func(file *phpfile.File) error {
 		reader := p.providerReader(file, path)
@@ -220,8 +236,7 @@ func (p *Project) compileProvider(path string, src []byte) (*providerScan, error
 		ast.Walk(file.Tree.Program().Node(), func(node ast.Node) bool {
 			class, isClass := ast.As[ast.ClassDecl](node)
 			if isClass {
-				scan.merges = append(scan.merges, reader.class(class)...)
-				scan.calls = append(scan.calls, reader.foreignStaticCalls(class)...)
+				reader.class(scan, class)
 			}
 
 			return !isClass
@@ -257,11 +272,9 @@ func (r providerReader) evaluator() consteval.Evaluator {
 	return consteval.New(r.file.Src, r.file.Names, r.eval)
 }
 
-func (r providerReader) class(class ast.ClassDecl) []configMerge {
+func (r providerReader) class(scan *providerScan, class ast.ClassDecl) {
 	declared, _ := r.declaredClass(class)
 	packageTools := strings.EqualFold(declared.parent, packageToolsProvider)
-
-	merges := r.configWrites(class.Node())
 
 	for _, member := range class.Members().All() {
 		method, isMethod := ast.As[ast.Method](member)
@@ -270,14 +283,18 @@ func (r providerReader) class(class ast.ClassDecl) []configMerge {
 		}
 
 		name := method.Name().Span().Text(r.file.Src)
-		merges = append(merges, r.mergeCalls(method, strings.EqualFold(name, bootMethod))...)
+		scan.merges = append(scan.merges, r.methodMerges(method, name)...)
+
+		if strings.EqualFold(name, registerMethod) {
+			scan.registerCalls = append(scan.registerCalls, r.foreignStaticCalls(method)...)
+		} else {
+			scan.otherCalls = append(scan.otherCalls, r.foreignStaticCalls(method)...)
+		}
 
 		if packageTools && strings.EqualFold(name, packageToolsConfigure) {
-			merges = append(merges, r.packageToolsConfigs(method)...)
+			scan.merges = append(scan.merges, r.packageToolsConfigs(method)...)
 		}
 	}
-
-	return merges
 }
 
 func (r providerReader) evaluatorAt(method ast.Method, offset uint32) consteval.Evaluator {
@@ -310,41 +327,61 @@ func plainArgs(list ast.ArgList) ([]ast.Expr, bool) {
 	return args, !list.RestPlaceholder()
 }
 
-func (r providerReader) mergeCalls(method ast.Method, boot bool) []configMerge {
+// methodMerges are the merges and the writes of a provider's method in the order
+// they stand in it. A write outside register counts as made at boot: it leaves
+// its key unknown, but does not hide what a package merges beside it.
+func (r providerReader) methodMerges(method ast.Method, name string) []configMerge {
 	var merges []configMerge
 
+	booted := strings.EqualFold(name, bootMethod)
+	registers := strings.EqualFold(name, registerMethod)
+
 	ast.Walk(method.Body().Node(), func(node ast.Node) bool {
-		call, isCall := ast.As[ast.MethodCall](node)
-		if !isCall || !r.file.IsThis(call.Object()) || !r.file.Is(call.Name(), mergeConfigMethod) {
-			return true
+		if merge, isMerge := r.mergeCall(method, node); isMerge {
+			merge.boot = booted
+			merges = append(merges, merge)
 		}
 
-		args, plain := plainArgs(call.Args())
-		if !plain || len(args) != 2 {
-			return true
+		for _, write := range r.nodeWrites(node) {
+			write.boot = !registers
+			merges = append(merges, write)
 		}
-
-		eval := r.evaluatorAt(method, call.Span().Start)
-		path, key := eval.Eval(args[0]), eval.Eval(args[1])
-
-		keyText, isKey := key.Text()
-		if !isKey {
-			return true
-		}
-
-		pathText, isPath := path.Text()
-		if isPath && filepath.IsAbs(pathText) {
-			pathText = filepath.Clean(pathText)
-		} else {
-			pathText = ""
-		}
-
-		merges = append(merges, configMerge{key: keyText, path: pathText, boot: boot, optional: false})
 
 		return true
 	})
 
 	return merges
+}
+
+func (r providerReader) mergeCall(method ast.Method, node ast.Node) (configMerge, bool) {
+	none := configMerge{key: "", path: "", boot: false, optional: false}
+
+	call, isCall := ast.As[ast.MethodCall](node)
+	if !isCall || !r.file.IsThis(call.Object()) || !r.file.Is(call.Name(), mergeConfigMethod) {
+		return none, false
+	}
+
+	args, plain := plainArgs(call.Args())
+	if !plain || len(args) != 2 {
+		return none, false
+	}
+
+	eval := r.evaluatorAt(method, call.Span().Start)
+	path, key := eval.Eval(args[0]), eval.Eval(args[1])
+
+	keyText, isKey := key.Text()
+	if !isKey {
+		return none, false
+	}
+
+	pathText, isPath := path.Text()
+	if isPath && filepath.IsAbs(pathText) {
+		pathText = filepath.Clean(pathText)
+	} else {
+		pathText = ""
+	}
+
+	return configMerge{key: keyText, path: pathText, boot: false, optional: false}, true
 }
 
 func (r providerReader) packageToolsConfigs(method ast.Method) []configMerge {
@@ -434,17 +471,29 @@ func (pkg packageToolsPackage) configFileNames(args []ast.Expr, eval *consteval.
 func (r providerReader) configWrites(within ast.Node) []configMerge {
 	var writes []configMerge
 
-	eval := r.evaluator()
-
 	ast.Walk(within, func(node ast.Node) bool {
-		for _, key := range r.writtenConfigKeys(node) {
-			if text, isText := eval.Eval(key).Text(); isText {
-				writes = append(writes, configMerge{key: text, path: "", boot: false, optional: false})
-			}
-		}
+		writes = append(writes, r.nodeWrites(node)...)
 
 		return true
 	})
+
+	return writes
+}
+
+func (r providerReader) nodeWrites(node ast.Node) []configMerge {
+	keys := r.writtenConfigKeys(node)
+	if len(keys) == 0 {
+		return nil
+	}
+
+	writes := make([]configMerge, 0, len(keys))
+	eval := r.evaluator()
+
+	for _, key := range keys {
+		if text, isText := eval.Eval(key).Text(); isText {
+			writes = append(writes, configMerge{key: text, path: "", boot: false, optional: false})
+		}
+	}
 
 	return writes
 }

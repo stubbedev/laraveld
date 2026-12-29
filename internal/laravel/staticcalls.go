@@ -167,8 +167,8 @@ func (r providerReader) declaredClass(class ast.ClassDecl) (declaredClass, bool)
 	return declared, named
 }
 
-func (r providerReader) foreignStaticCalls(class ast.ClassDecl) []staticCall {
-	return r.staticCalls(class.Node(), declaredClass{name: "", parent: ""})
+func (r providerReader) foreignStaticCalls(method ast.Method) []staticCall {
+	return r.staticCalls(method.Body().Node(), declaredClass{name: "", parent: ""})
 }
 
 func (r providerReader) staticCalls(within ast.Node, caller declaredClass) []staticCall {
