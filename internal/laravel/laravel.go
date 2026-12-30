@@ -18,7 +18,7 @@ import (
 	"sync"
 
 	"github.com/stubbedev/phpkit/consteval"
-	phplaravel "github.com/stubbedev/phpkit/laravel"
+	"github.com/stubbedev/phpkit/plugins/laravel/discovery"
 )
 
 // DefaultPHPBin is the php executable artisan runs under when Options.PHP is
@@ -129,7 +129,7 @@ func New(root string, opts Options) (*Project, error) {
 
 	project.env.files = files
 	project.eval = sync.OnceValue(func() consteval.Options {
-		return phplaravel.Environment{
+		return discovery.Environment{
 			Root: root, Env: project.env.lookup, Host: consteval.OSHost(), Version: projectPHP,
 		}.Options("")
 	})
@@ -462,5 +462,5 @@ func (env environment) value(key string) (consteval.Value, bool) {
 		return consteval.Value{}, false
 	}
 
-	return phplaravel.EnvValue(raw), true
+	return discovery.EnvValue(raw), true
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	phplaravel "github.com/stubbedev/phpkit/laravel"
+	"github.com/stubbedev/phpkit/plugins/laravel/discovery"
 
 	"github.com/stubbedev/laraveld/internal/laravel"
 	"github.com/stubbedev/laraveld/internal/laravel/laraveltest"
@@ -30,7 +30,7 @@ func TestConfigReadsTheCachedConfigInsteadOfTheSources(t *testing.T) {
 	t.Parallel()
 
 	proj := skeleton(t, laraveltest.Files{
-		phplaravel.ConfigCache:               cachedConfig,
+		discovery.ConfigCache:                cachedConfig,
 		laravel.AppConfigFile(appConfigName): sourceAppConfig,
 		laravel.AppConfigFile("extra"):       `<?php return ['only' => 'in the sources'];`,
 		laravel.DotEnv:                       "APP_NAME=FromEnv\n",
@@ -49,8 +49,8 @@ func TestConfigReadsTheCachedConfigInsteadOfTheSources(t *testing.T) {
 	}
 
 	paths, err := proj.ConfigLookupPaths(appConfigName)
-	if err != nil || !slices.Equal(paths.Files(), []string{phplaravel.ConfigCache}) {
-		t.Errorf("ConfigLookupPaths(app).Files() = %v, %v; want [%s]", paths.Files(), err, phplaravel.ConfigCache)
+	if err != nil || !slices.Equal(paths.Files(), []string{discovery.ConfigCache}) {
+		t.Errorf("ConfigLookupPaths(app).Files() = %v, %v; want [%s]", paths.Files(), err, discovery.ConfigCache)
 	}
 }
 
@@ -67,11 +67,11 @@ func TestConfigFindsTheCachedConfigWhereAppConfigCacheSays(t *testing.T) {
 	}{
 		{
 			name: "process environment", dotEnv: "",
-			process: map[string]string{phplaravel.ConfigCacheVariable: relocated}, want: cachedName,
+			process: map[string]string{discovery.ConfigCacheVariable: relocated}, want: cachedName,
 		},
-		{name: ".env", dotEnv: phplaravel.ConfigCacheVariable + "=" + relocated + "\n", process: nil, want: cachedName},
+		{name: ".env", dotEnv: discovery.ConfigCacheVariable + "=" + relocated + "\n", process: nil, want: cachedName},
 		{
-			name: "elsewhere", dotEnv: phplaravel.ConfigCacheVariable + "=storage/missing.php\n",
+			name: "elsewhere", dotEnv: discovery.ConfigCacheVariable + "=storage/missing.php\n",
 			process: nil, want: "Source",
 		},
 	}
@@ -140,7 +140,7 @@ func TestConfigFollowsLaravelsPackageDiscovery(t *testing.T) {
 		},
 		{
 			name:  "the cached package manifest",
-			files: laraveltest.Files{phplaravel.PackagesCache: packagesManifest},
+			files: laraveltest.Files{discovery.PackagesCache: packagesManifest},
 			want:  []string{appConfigName, widgetsConfigName},
 		},
 		{

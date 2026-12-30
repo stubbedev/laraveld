@@ -14,8 +14,8 @@ import (
 	"github.com/stubbedev/phpkit/composer"
 	"github.com/stubbedev/phpkit/consteval"
 	"github.com/stubbedev/phpkit/hostfs"
-	phplaravel "github.com/stubbedev/phpkit/laravel"
 	"github.com/stubbedev/phpkit/phpfile"
+	"github.com/stubbedev/phpkit/plugins/laravel/discovery"
 )
 
 // BootstrapProvidersFile lists the app's own service providers (Laravel 11+),
@@ -137,19 +137,19 @@ func (p *Project) loadVendorPackages(manifest string) (*vendorPackages, error) {
 	}
 
 	framework, err := p.discovery(autoload, installed).Installation()
-	if err != nil && !errors.Is(err, phplaravel.ErrNotLaravel) {
+	if err != nil && !errors.Is(err, discovery.ErrNotLaravel) {
 		return nil, fmt.Errorf("find laravel/framework among the installed packages of %s: %w", p.root, err)
 	}
 
 	return &vendorPackages{autoload: autoload, framework: framework.Dir, installed: installed, manifest: manifest}, nil
 }
 
-func (p *Project) discovery(autoload *composer.Autoload, installed []composer.Package) phplaravel.Project {
-	return phplaravel.Project{FS: hostfs.OS(), Autoload: autoload, Env: p.env.process, Packages: installed}
+func (p *Project) discovery(autoload *composer.Autoload, installed []composer.Package) discovery.Project {
+	return discovery.Project{FS: hostfs.OS(), Autoload: autoload, Env: p.env.process, Packages: installed}
 }
 
 func (p *Project) providerClasses(vendor *vendorPackages) ([]string, error) {
-	manifest := phplaravel.PackagesCachePath(p.root, p.env.process)
+	manifest := discovery.PackagesCachePath(p.root, p.env.process)
 	if !isFile(manifest) {
 		manifest = vendor.manifest
 	}

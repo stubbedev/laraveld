@@ -11,9 +11,9 @@ import (
 	"strings"
 
 	"github.com/stubbedev/phpkit/ast"
-	phplaravel "github.com/stubbedev/phpkit/laravel"
 	"github.com/stubbedev/phpkit/names"
 	"github.com/stubbedev/phpkit/phpfile"
+	"github.com/stubbedev/phpkit/plugins/laravel/discovery"
 	"github.com/stubbedev/phpkit/symbols"
 )
 
@@ -271,7 +271,7 @@ func scanClass(file *phpfile.File, class ast.ClassDecl, rel string) (scannedClas
 
 	written := class.Extends().Span().Text(file.Src)
 	parent := names.NameOf(file.Names, class.Extends(), file.Src)
-	read, _ := phplaravel.ModelOf(file, decl, projectPHP)
+	read, _ := discovery.ModelOf(file, decl, projectPHP)
 	model := newModel(name, parent, rel, read)
 
 	return scannedClass{
@@ -280,7 +280,7 @@ func scanClass(file *phpfile.File, class ast.ClassDecl, rel string) (scannedClas
 	}, true
 }
 
-func newModel(class, parent, rel string, read phplaravel.Model) Model {
+func newModel(class, parent, rel string, read discovery.Model) Model {
 	namespace, short, qualified := strings.CutLast(class, `\`)
 	if !qualified {
 		namespace, short = "", class
@@ -300,7 +300,7 @@ func newModel(class, parent, rel string, read phplaravel.Model) Model {
 	}
 }
 
-func mergedCasts(property map[string]string, method phplaravel.CastTable) map[string]string {
+func mergedCasts(property map[string]string, method discovery.CastTable) map[string]string {
 	if len(method.Casts) == 0 && len(method.Unread) == 0 {
 		return property
 	}

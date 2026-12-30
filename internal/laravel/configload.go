@@ -12,8 +12,8 @@ import (
 
 	"github.com/stubbedev/phpkit/ast"
 	"github.com/stubbedev/phpkit/consteval"
-	phplaravel "github.com/stubbedev/phpkit/laravel"
 	"github.com/stubbedev/phpkit/phpfile"
+	"github.com/stubbedev/phpkit/plugins/laravel/discovery"
 )
 
 // BootstrapAppFile is the app's bootstrap script, relative to the app root,
@@ -122,7 +122,7 @@ func (p *Project) CachedConfigFile() (string, bool) {
 	processOnly := environment{process: p.env.process, files: nil}
 
 	for _, env := range []environment{processOnly, p.env} {
-		path := phplaravel.ConfigCachePath(p.root, env.lookup)
+		path := discovery.ConfigCachePath(p.root, env.lookup)
 		if isFile(path) {
 			return path, true
 		}
