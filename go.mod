@@ -15,7 +15,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33
-	github.com/stubbedev/phpkit v0.0.0-20261230131517-3cde209166ec
+	github.com/stubbedev/phpkit v0.0.0-20261231044016-ac03370037a8
 	github.com/stubbedev/storm v0.0.6-0.20261223153123-cd067708b151
 	github.com/toon-format/toon-go v1.0.1
 	go.yaml.in/yaml/v3 v3.0.6

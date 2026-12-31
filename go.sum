@@ -124,8 +124,8 @@ github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33 h1:Cp3380joNV7F1hG1w
 github.com/stubbedev/fsd v0.0.0-20261222065444-c5217b0c5b33/go.mod h1:rb9nm2Y7EclVymrAfW2q5Y7DQgKR0BrPrRA2C7DwpGk=
 github.com/stubbedev/memory-go v0.10.0 h1:7lySaxWqaTMtVESVrHMCSVoLLRIJFuOHN+ZBdoJNsAI=
 github.com/stubbedev/memory-go v0.10.0/go.mod h1:xFfvhQ09d56u2cwLypPpEZS/iPQcZ3zW1XAUM8lp66Y=
-github.com/stubbedev/phpkit v0.0.0-20261230131517-3cde209166ec h1:N8RiX2tcmCxGnqCKS2ar4uUz53evmK3lbIF3ZINV9Io=
-github.com/stubbedev/phpkit v0.0.0-20261230131517-3cde209166ec/go.mod h1:rvvfKfecBhlvmfTPevNxDB6w8nYRoeiNqRSRiCk3C38=
+github.com/stubbedev/phpkit v0.0.0-20261231044016-ac03370037a8 h1:GYJGJsn+d+s1+cAS0upzzjiH4J38X2lox69aykCuDGo=
+github.com/stubbedev/phpkit v0.0.0-20261231044016-ac03370037a8/go.mod h1:rvvfKfecBhlvmfTPevNxDB6w8nYRoeiNqRSRiCk3C38=
 github.com/stubbedev/storm v0.0.6-0.20261223153123-cd067708b151 h1:CxfaTD1VrBiAjq2lK+9UXnMXr4NI0RscgSMxB9Ci90I=
 github.com/stubbedev/storm v0.0.6-0.20261223153123-cd067708b151/go.mod h1:2Fej3g8x29rbWcAybXP2+TI8pJWFCk7EvQlBP7SoiAY=
 github.com/toon-format/toon-go v1.0.1 h1:DKeh/TlHh6EmYHPcQW3ovQKZXF1zrM0lSjG6cVOPido=
